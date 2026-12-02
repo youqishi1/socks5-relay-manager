@@ -73,9 +73,10 @@ class Fixture:
     def allocate(self):
         return next(port for port in range(20001, 20010) if port not in self.data)
 
-    def apply(self, changes):
+    def apply(self, changes, *, notes=None):
         for port, row in changes.items():
             self.data[port] = manager.validate(copy.deepcopy(row))
+        self.notes.update(notes or {})
         self.writes += 1
 
     def exit_location(self, row, refresh=False, cached_only=False, cooldown=0):
@@ -179,11 +180,30 @@ class WebTests(unittest.TestCase):
         self.assertEqual(changed['access'], before['access'])
         self.assertEqual(self.call('/nodes/20001/edit', dict(form, upstream='invalid'))[0], 400)
         self.assertEqual(self.instance.row(20001), changed)
+        self.assertIn('节点备注（可选）', self.call('/add')[2].decode())
+        new = dict(form, note='  小王 <办公>  ')
+        status, _, body = self.call('/add', dict(new, upstream='broken-fixture-password'))
+        self.assertEqual(status, 400)
+        self.assertIn('小王 &lt;办公&gt;', body.decode())
+        self.assertIn('<option value="independent" selected>', body.decode())
+        self.assertNotIn(b'broken-fixture-password', body)
+        self.instance.busy = True
+        try:
+            status, _, body = self.call('/add', new)
+            self.assertEqual(status, 409)
+            self.assertIn('小王 &lt;办公&gt;', body.decode())
+            self.assertNotIn(UPSTREAM.encode(), body)
+        finally:
+            self.instance.busy = False
+        self.assertEqual(self.call('/add', dict(new, note='甲' * 33))[0], 400)
+        self.assertEqual(len(self.instance.rows()), 1)
         with patch.object(web_admin, 'add_access', side_effect=lambda _, row, shared: row.update(
                 access=dict(before['access'], port=30002), shared=shared)):
-            self.assertEqual(self.call('/add', dict(form, mode='shared'))[0], 303)
+            self.assertEqual(self.call('/add', dict(new, mode='shared'))[0], 303)
         self.assertEqual(len(self.instance.rows()), 2)
         self.assertTrue(self.instance.row(20002)['shared'])
+        self.assertEqual(self.instance.row(20002, with_note=True)['note'], '小王 <办公>')
+        self.assertIn('小王 &lt;办公&gt;', self.call('/nodes/20002')[2].decode())
         self.assertEqual(self.call('/nodes/20001/detect', {'csrf': self.server.csrf})[0], 303)
         self.assertEqual(self.instance.probes, 1)
         self.assertEqual(self.call('/logout', {'csrf': self.server.csrf})[0], 303)
@@ -271,9 +291,11 @@ class WebTests(unittest.TestCase):
         instance = manager.Manager(root, root / 'logs', backend=backend)
         row = dict(self.instance.row(20001), enabled=False)
         port = row['port']
-        pointer = {'revision': 'a' * 32}
-        manager.write_json(instance.revision(port, pointer) / 'relay.json', row)
-        instance.set_pointer(port, pointer)
+        instance.apply({port: row}, verify=False, notes={port: '  小王  '})
+        self.assertEqual(instance.row(port, with_note=True)['note'], '小王')
+        self.assertEqual(instance.row(port), row)
+        pointer = instance.pointers()[str(port)]
+        backend.apply.reset_mock()
         with self.assertRaises(manager.Error):
             instance.set_note(port, '甲' * 33)
         instance.set_note(port, '巴西办公')

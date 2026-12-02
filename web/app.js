@@ -1,6 +1,9 @@
 'use strict';
 
 const search = document.querySelector('#search');
+const unassigned = document.querySelector('#unassigned');
+const filterEmpty = document.querySelector('#filter-empty');
+const relayCount = document.querySelector('#relay-count');
 const copyList = document.querySelector('#copy-list');
 const detectMissing = document.querySelector('#detect-missing');
 const detectStatus = document.querySelector('#detect-status');
@@ -18,19 +21,26 @@ function updateDetectControls() {
   if (detectMissing) detectMissing.disabled = detecting || missingRows().length === 0;
 }
 
-if (search) {
-  const empty = document.querySelector('#filter-empty');
-  search.addEventListener('input', () => {
-    const query = search.value.trim().toLowerCase();
-    relayRows.forEach((row) => {
-      row.hidden = !row.textContent.toLowerCase().includes(query);
-    });
-    empty.hidden = relayRows.some((row) => !row.hidden);
-    if (copyList) {
-      copyList.disabled = !relayRows.some((row) => !row.hidden && row.querySelector('[data-share]'));
-    }
-    updateDetectControls();
+function applyFilters() {
+  const query = search.value.trim().toLowerCase();
+  relayRows.forEach((row) => {
+    const hasNote = !row.querySelector('[data-node-note]').hidden;
+    row.hidden = (unassigned.checked && hasNote) ||
+      (query && !row.textContent.toLowerCase().includes(query));
   });
+  const visible = relayRows.filter((row) => !row.hidden);
+  filterEmpty.hidden = visible.length > 0;
+  relayCount.textContent = (visible.length === relayRows.length ? visible.length :
+    visible.length + ' / ' + relayRows.length) + ' 条中转';
+  if (copyList) copyList.disabled = !visible.some((row) => row.querySelector('[data-share]'));
+  updateDetectControls();
+}
+
+if (search) {
+  unassigned.closest('label').hidden = false;
+  search.addEventListener('input', applyFilters);
+  unassigned.addEventListener('change', applyFilters);
+  applyFilters();
 }
 
 function reportDetection(message) {
@@ -88,7 +98,7 @@ async function runDetection(rows) {
     reportDetection(error.message || '检测未完成，请稍后重试。');
   } finally {
     detecting = false;
-    updateDetectControls();
+    applyFilters();
   }
 }
 
@@ -116,8 +126,9 @@ document.querySelectorAll('form[data-note]').forEach((form) => {
       form.elements.note.value = result.note;
       updateRowLinks(row, result.links);
       editor.open = false;
-      editor.querySelector('summary').focus();
       status.textContent = result.note ? '备注已保存。' : '备注已清除。';
+      applyFilters();
+      (row.hidden ? (unassigned.checked ? unassigned : search) : editor.querySelector('summary')).focus();
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -171,9 +182,15 @@ document.querySelectorAll('[data-copy]').forEach((button) => {
 });
 
 document.querySelectorAll('form[data-save]').forEach((form) => {
+  const submit = form.querySelector('button[type=submit]');
+  const label = submit.textContent;
   form.addEventListener('submit', () => {
-    const submit = form.querySelector('button[type=submit]');
     submit.disabled = true;
     submit.textContent = form.dataset.save;
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    submit.disabled = false;
+    submit.textContent = label;
   });
 });

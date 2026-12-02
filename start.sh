@@ -178,9 +178,9 @@ EOF
         relay_apt install -y --no-install-recommends curl ca-certificates
     fi
 fi
-echo '正在下载固定版本 v1.6.4 安装包...'
-relay_download 'https://github.com/youqishi1/socks5-relay-manager/releases/download/v1.6.4/socks5-relay-manager-v1.6.4-install.tar.gz' \
-    '52c359d49083b454785ca6fd862787063c8cbe272dba8a3fa8b92784130320a1' "$work/install.tar.gz"
+echo '正在下载固定版本 v1.6.5 安装包...'
+relay_download 'https://github.com/youqishi1/socks5-relay-manager/releases/download/v1.6.5/socks5-relay-manager-v1.6.5-install.tar.gz' \
+    'fa2c87436b0191c7937beb04e502cbad5ca1edc12fb94790a97e1dec01bcfd6d' "$work/install.tar.gz"
 mkdir "$work/source"
 tar -xzf "$work/install.tar.gz" -C "$work/source"
 bash "$work/source/install.sh" --local

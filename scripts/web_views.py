@@ -122,8 +122,11 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
              + f'<tbody id="relay-rows" data-csrf="{text(csrf)}">'
              + ''.join(entries) + '</tbody></table><p class="empty" id="filter-empty" hidden>没有匹配的中转。</p></div>'
              if rows else '<p class="empty panel">还没有中转。点击「添加中转」开始。</p>')
-    search = ('<label class="sr-only" for="search">搜索中转</label><input id="search" class="search" '
-              'type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">') if rows else ''
+    search = ('''<div class="filters">
+<label class="sr-only" for="search">搜索中转</label><input id="search" class="search"
+type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">
+<label class="note-filter" hidden><input id="unassigned" type="checkbox">只看未备注</label>
+</div>''' if rows else '')
     copy_all = '<button class="secondary" type="button" id="copy-list">复制当前列表链接</button>' if has_links else ''
     can_detect = any(row['enabled'] for row in rows)
     detect_all = '<button class="secondary" type="button" id="detect-missing">检测未测出口</button>' if can_detect else ''
@@ -138,15 +141,24 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
     detect_result = '<p id="detect-status" class="muted copy-status" role="status" hidden></p>' if can_detect else ''
     copy_result = ('''<p id="copy-status" class="muted copy-status" role="status" hidden></p>
 <textarea id="copy-fallback" rows="3" readonly aria-label="待复制的节点链接" hidden></textarea>''' if has_links else '')
-    return page('中转列表', f'''<div class="heading"><div><h1>中转列表</h1><p class="muted">{len(rows)} 条中转</p></div>
+    return page('中转列表', f'''<div class="heading"><div><h1>中转列表</h1><p class="muted" id="relay-count" aria-live="polite">{len(rows)} 条中转</p></div>
 <div class="buttons">{usage}{detect_all}{copy_all}<a class="button" href="/add"><span aria-hidden="true">＋</span> 添加中转</a></div></div>
 {alert(warning)}{search}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
 
 
-def edit(row, csrf, error=''):
+def edit(row, csrf, error='', *, draft=None):
+    draft = draft or {}
     port = row['port'] if row else None
     title = '修改中转 ' + str(port) if row else '添加中转'
     selected = 'independent' if row and not row.get('shared') else 'shared'
+    if draft.get('mode') in ('shared', 'independent'):
+        selected = draft['mode']
+    note = ''
+    if row is None:
+        note = f'''<label for="note">节点备注（可选）</label>
+<input id="note" name="note" type="text" value="{text(draft.get('note', '')[:32])}" maxlength="32"
+ placeholder="例如：小王 · 办公" autocomplete="off" aria-describedby="note-help">
+<p id="note-help" class="muted field-note">可写使用者或用途。备注也会加到分享链接和二维码的节点名中。</p>'''
     mode = ''
     if not row or row.get('access'):
         options = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{name}</option>'
@@ -160,7 +172,7 @@ def edit(row, csrf, error=''):
 <h1>{title}</h1>{alert(error)}<form method="post" action="{target}" data-save="正在验证并保存…">{hidden('csrf', csrf)}
 <label for="upstream">完整 SOCKS5</label>
 <input id="upstream" name="upstream" type="password" autocomplete="new-password" maxlength="2048" {"required" if not row else ""} aria-describedby="upstream-help">
-<p id="upstream-help" class="muted field-note">{helper}</p>{mode}
+<p id="upstream-help" class="muted field-note">{helper}</p>{note}{mode}
 <div class="buttons"><button type="submit">保存中转</button><a class="button secondary" href="{back}">取消</a></div>
 </form></section>''', csrf, 'form-layout')
 

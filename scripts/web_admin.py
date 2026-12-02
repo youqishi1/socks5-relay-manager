@@ -13,7 +13,7 @@ import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 from access import AccessError, share_links, validate_export_address
-from manager import Error, OperationBusy, add_access, public_address, read_json, upstream_row, write_json
+from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, upstream_row, write_json
 from tuic_qr import build, png
 import web_views as views
 
@@ -301,6 +301,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return self.error(403, '会话验证失败，请刷新页面。', True)
             self.update(target.path, fields)
         except OperationBusy as exc:
+            if target.path == '/add':
+                return self.response(409, views.edit(None, self.csrf, str(exc), draft=fields))
             self.error(409, str(exc), True)
         except (AccessError, Error) as exc:
             self.error(400, str(exc), bool(self.session))
@@ -364,7 +366,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             try:
                 saved = save_node(manager, fields, previous)
             except (Error, AccessError) as exc:
-                return self.response(400, views.edit(previous, self.csrf, str(exc)))
+                return self.response(400, views.edit(previous, self.csrf, str(exc), draft=fields))
         self.redirect('/nodes/' + str(saved['port']))
 
 
@@ -373,6 +375,7 @@ def save_node(manager, fields, previous=None):
     has_access = previous is None or bool(previous.get('access'))
     if has_access and mode not in ('shared', 'independent'):
         raise Error('请选择有效的运行方式。')
+    note = normalize_note(fields.get('note', '')) if previous is None else ''
     if not line and previous is None:
         raise Error('请粘贴完整 SOCKS5 信息。')
     row = upstream_row(manager, line, previous) if line else previous.copy()
@@ -385,7 +388,7 @@ def save_node(manager, fields, previous=None):
         else:
             row.pop('shared', None)
     if row != previous:
-        manager.apply({row['port']: row})
+        manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
     return row
 
 

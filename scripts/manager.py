@@ -106,6 +106,13 @@ def host(value):
     return value
 
 
+def normalize_note(value):
+    note = value.strip()
+    if len(note) > 32 or (note and not note.isprintable()):
+        raise Error('备注最多 32 个字符，且请使用单行文字。')
+    return note
+
+
 def validate(row):
     fields = {'port', 'upstream_host', 'upstream_port', 'upstream_user', 'upstream_password',
               'client_user', 'client_password', 'sources', 'bind', 'enabled'}
@@ -449,9 +456,7 @@ class Manager:
                 for p, pointer in sorted(self.pointers().items(), key=lambda x: int(x[0]))]
 
     def set_note(self, port, value):
-        note = value.strip()
-        if len(note) > 32 or (note and not note.isprintable()):
-            raise Error('备注最多 32 个字符，且请使用单行文字。')
+        note = normalize_note(value)
         pointer = read_json(self.pointer_path(port))
         row = self.row(port, pointer)
         if note != pointer.get('note', ''):
@@ -643,8 +648,9 @@ class Manager:
         if shared[1]:
             self.start_shared(shared)
 
-    def apply(self, changes, verify=True):
+    def apply(self, changes, verify=True, *, notes=None):
         """Prepare every revision first, journal, atomically switch per-port, rollback."""
+        notes = {port: normalize_note(value) for port, value in (notes or {}).items()}
         old = self.pointers()
         self.backup()
         prepared = {}
@@ -657,7 +663,7 @@ class Manager:
                 row['resolved_ip'] = resolve(row['upstream_host'])
                 check_config(row, self.binary)
             pointer = {'revision': uuid.uuid4().hex}
-            note = old.get(str(port), {}).get('note')
+            note = notes.get(port, old.get(str(port), {}).get('note'))
             if note:
                 pointer['note'] = note
             directory = self.revision(port, pointer)
@@ -762,6 +768,10 @@ class Manager:
 def ask(prompt, default=None):
     value = input(prompt + ((' [' + str(default) + ']') if default is not None else '') + '：').strip()
     return value or default or ''
+
+
+def ask_note():
+    return normalize_note(ask('节点备注（回车跳过；有备注时会加入分享名称）'))
 
 
 def confirm(prompt, default=False):
@@ -997,7 +1007,7 @@ def enable_dual(manager, row=None):
         export_dual(manager)
         show_connection(row, manager)
         return
-    mode = None
+    mode, note = None, ''
     if row is None or not row.get('access'):
         if any(existing['enabled'] and existing.get('shared') for existing in manager.rows()):
             print('选择共享会重启现有共享入口，组内连接可能短暂断开。')
@@ -1005,6 +1015,7 @@ def enable_dual(manager, row=None):
         if mode == '0':
             return
         if row is None:
+            note = ask_note()
             row = pasted_row(manager)
     row = copy.deepcopy(row)
     row['bind'], row['sources'] = '127.0.0.1', ['127.0.0.1']
@@ -1013,9 +1024,9 @@ def enable_dual(manager, row=None):
         add_access(manager, row, mode == '1')
     elif row.get('shared'):
         print('重新启用会重启共享入口，组内连接可能短暂断开。')
-    manager.apply({row['port']: row})
+    manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
     export_dual(manager)
-    show_connection(row, manager)
+    show_connection(manager.row(row['port'], with_note=True), manager)
 
 
 def show_connection(row, manager=None, locations=None):
@@ -1127,11 +1138,12 @@ def select_row(manager):
 
 
 def show_rows(manager):
-    for i, row in enumerate(manager.rows(), 1):
+    for i, row in enumerate(manager.rows(with_note=True), 1):
+        note = ' | 备注 ' + row['note'] if row.get('note') else ''
         print(str(i) + '. 端口 ' + str(row['port']) + ' | 上游 ' + row['upstream_host'] + ':' + str(row['upstream_port'])
               + ' | 客户端 ' + row['client_user'] + ' | ' + ('启用' if row['enabled'] else '停用')
               + ' | 服务 ' + ('运行中' if manager.backend.active(row['port']) else '未运行')
-              + ' | 监听 ' + ('是' if listening(row['port'], row['bind']) else '否'))
+              + ' | 监听 ' + ('是' if listening(row['port'], row['bind']) else '否') + note)
         if row.get('access'):
             from entrance_profiles import PROFILES, profile
             from shared_access import unit_for
@@ -1286,20 +1298,22 @@ def menu(manager):
                     enable_dual(manager)
                 elif option in ('4', '15', '21'):
                     previous = select_row(manager) if option == '4' else None
+                    note = ask_note() if previous is None else ''
                     row = pasted_row(manager, previous) if previous else new_row(manager, local_tuic=option == '15')
                     if row.get('shared'):
                         print('保存后会重启共享入口，组内连接可能短暂断开。')
-                    manager.apply({row['port']: row})
+                    manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
                     if row.get('access'):
                         export_dual(manager)
-                    show_connection(row, manager)
+                    show_connection(manager.row(row['port'], with_note=True), manager)
                 elif option == '14':
                     export_tuic(manager)
                 elif option == '16':
                     show_all_connections(manager)
                 elif option == '17':
+                    note = ask_note()
                     row = pasted_row(manager)
-                    manager.apply({row['port']: row})
+                    manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
                     show_connection(row)
                 elif option == '18':
                     print('正在检测 SOCKS5 出口 IP 和地区，并重新导出客户端文件…')
