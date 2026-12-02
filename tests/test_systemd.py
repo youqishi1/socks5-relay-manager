@@ -79,8 +79,17 @@ try:
         m.atomic(key, fixture.key)
         m.write_json(settings_file, cert_settings)
         m.write_json(settings, {'salt': salt.hex(), 'digest': password_digest('install-fixture-password', salt).hex()})
-        with patch.dict(os.environ, {'SSL_CERT_FILE': str(cert)}), manager.lock():
-            domain_web.install(manager, public_port, cert_settings)
+        address = f'https://{fixture.domain}:{public_port}/'
+        setup = subprocess.run(['sb1'], input=f'28\n1\n{public_port}\n0\n', check=True,
+                               text=True, capture_output=True, env={**os.environ, 'SSL_CERT_FILE': str(cert)})
+        assert 'HTTPS TCP 端口' in setup.stdout and address in setup.stdout
+        assert manager.backend.call('is-active', '--quiet', domain_web.SOCKET, required=False)
+        assert manager.backend.call('is-enabled', '--quiet', domain_web.SOCKET, required=False)
+        manager.backend.call('stop', domain_web.SOCKET, domain_web.SERVICE)
+        original_setting = (manager.root / domain_web.SETTING).read_bytes()
+        opened = subprocess.run(['sb1'], input='28\n0\n', check=True, text=True, capture_output=True)
+        assert address in opened.stdout and 'HTTPS TCP 端口' not in opened.stdout
+        assert (manager.root / domain_web.SETTING).read_bytes() == original_setting
         assert manager.backend.call('is-active', '--quiet', domain_web.SOCKET, required=False)
         assert not manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
         conn = LocalHTTPS(fixture.domain, public_port, context=fixture.context(), timeout=8)
@@ -92,6 +101,12 @@ try:
         finally:
             conn.close()
         assert manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
+        show_pid = ['systemctl', 'show', domain_web.SERVICE, '--property=MainPID']
+        pid = subprocess.check_output(show_pid)
+        opened = subprocess.run(['sb1'], input='28\n0\n', check=True, text=True, capture_output=True)
+        assert address in opened.stdout and subprocess.check_output(show_pid) == pid
+        settings_menu = subprocess.run(['sb1', 'web-settings'], input='0\n', check=True, text=True, capture_output=True)
+        assert address in settings_menu.stdout and '关闭域名访问' in settings_menu.stdout
     finally:
         with manager.lock():
             domain_web.disable(manager)
@@ -99,7 +114,7 @@ try:
             path.unlink(missing_ok=True)
         CertificateTests.tearDownClass()
     assert not m.listening(public_port, '127.0.0.1')
-    print('PASS: installed domain HTTPS activates on request and disables cleanly', flush=True)
+    print('PASS: sb1 configures HTTPS once, wakes the saved socket, and preserves active sessions', flush=True)
     with manager.lock():
         for i in range(3):
             row = dict(port=manager.allocate(), upstream_host='127.0.0.1', upstream_port=upstream.server_address[1],

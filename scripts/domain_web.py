@@ -115,7 +115,7 @@ def run(manager):
         raise Error('未启用域名后台或尚未设置后台密码。')
     renewal = cert_settings(manager)
     if item['domain'] != renewal['domain']:
-        raise Error('证书域名已变化，请在菜单 28 重新开启域名后台。')
+        raise Error('证书域名已变化，请在菜单 29 更新域名后台设置。')
     cert, key = certificates.material_paths(APP, item['domain'])
     context = tls_context(cert, key)
     with DomainServer(manager, activated_socket(item['port']), item, context) as server:
@@ -224,6 +224,22 @@ def disable(manager):
             (UNITS / name).unlink(missing_ok=True)
         manager.backend.call('daemon-reload')
     (manager.root / SETTING).unlink(missing_ok=True)
+
+
+def open_dashboard(manager):
+    with manager.lock():
+        item = settings_for(manager)
+        if item:
+            if not (manager.root / PASSWORD_FILE).is_file():
+                raise Error('请先执行 sb1 web-password 设置后台密码。')
+            if item['domain'] != cert_settings(manager)['domain']:
+                raise Error('证书域名已变化，请在菜单 29 更新域名后台设置。')
+            if not manager.backend.call('is-active', '--quiet', SOCKET, required=False):
+                manager.backend.call('reset-failed', SERVICE, required=False)
+                manager.backend.start(SOCKET)
+            print('浏览器地址：' + domain_url(manager))
+            return
+    configure(manager)
 
 
 def configure(manager):
