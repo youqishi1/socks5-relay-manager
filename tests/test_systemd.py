@@ -227,12 +227,13 @@ try:
             m.menu(manager)
             paste.assert_not_called()
         assert str(other_port) not in manager.pointers()
-        with patch('builtins.input', side_effect=['1', 'invalid', '', '19', str(dual['port']), '0']), \
+        with patch('builtins.input', side_effect=['1', 'invalid', '', '共享测试', '19', str(dual['port']), '0']), \
              patch.object(m.getpass, 'getpass', return_value=line) as paste:
             m.menu(manager)
             paste.assert_called_once()
     other = manager.row(other_port)
     assert other['shared'] is True
+    assert manager.row(other_port, with_note=True)['note'] == '共享测试'
     assert '请输入 1、2 或 0' in display.getvalue() and '运行方式：共享' in display.getvalue()
     assert '此节点已启用加密入口' in display.getvalue()
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == independent_pid

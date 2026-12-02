@@ -395,7 +395,7 @@ class RelayTests(unittest.TestCase):
     def test_17_chinese_menu_add_view_test_exit(self):
         upstream = self.upstream()
         port = self.manager.allocate()
-        answers = iter(['21', '127.0.0.1', str(upstream.server_address[1]), upstream.user,
+        answers = iter(['21', '备用上游', '127.0.0.1', str(upstream.server_address[1]), upstream.user,
                         'n', '127.0.0.1', '0.0.0.0', '', 'vps.example.com',
                         '2', '6', str(port), '0'])
         output = io.StringIO()
@@ -411,6 +411,8 @@ class RelayTests(unittest.TestCase):
         self.assertIn('客户端密码：', text)
         self.assertIn('vps.example.com:' + str(port) + ':client', text)
         self.assertIn('出口 IP 127.0.0.2', text)
+        self.assertIn('备注 备用上游', text)
+        self.assertEqual(self.manager.row(port, with_note=True)['note'], '备用上游')
         self.assertEqual(len(self.manager.rows()), 1)
 
     def test_18_wrong_client_username_has_no_target_request(self):

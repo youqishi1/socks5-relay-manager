@@ -214,7 +214,7 @@ class DualChains(unittest.TestCase):
         upstream = self.fixture.upstream(4)
         port = self.manager.allocate()
         line = 'socks5://' + quote(upstream.user, safe='') + ':' + quote(upstream.password, safe='') + '@127.0.0.1:' + str(upstream.server_address[1])
-        answers = iter(['1', '2', '16', '0'])
+        answers = iter(['1', '2', '', '16', '0'])
         output = io.StringIO()
         with patch.object(self.manager, 'lock', side_effect=contextlib.nullcontext), \
              patch.object(m.getpass, 'getpass', return_value=line) as paste, \
@@ -224,6 +224,7 @@ class DualChains(unittest.TestCase):
             m.menu(self.manager)
         self.assertEqual(paste.call_count, 1)
         row = self.manager.row(port)
+        self.assertNotIn('note', self.manager.row(port, with_note=True))
         self.assertFalse(row.get('shared', False))
         self.assertEqual(self.manager.verify(row)[0], '127.0.0.4')
         self.assertEqual(row['bind'], '127.0.0.1')
