@@ -144,12 +144,17 @@ try:
         assert (manager.root / domain_web.SETTING).read_bytes() == original_setting
         assert manager.backend.call('is-active', '--quiet', domain_web.SOCKET, required=False)
         assert not manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
+        current_version = m.APP / 'current' / 'VERSION'
+        m.atomic(current_version, '1.6.6\n')
         conn = LocalHTTPS(fixture.domain, public_port, context=fixture.context(), timeout=8)
         try:
             conn.request('GET', '/')
             response = conn.getresponse()
             assert response.status == 303 and response.getheader('Location') == '/login?next=/'
             response.read()
+            conn.request('GET', '/login')
+            response = conn.getresponse()
+            assert response.status == 200 and b'/app.js?v=1.6.6' in response.read()
         finally:
             conn.close()
         assert manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
@@ -159,6 +164,22 @@ try:
         assert address in opened.stdout and subprocess.check_output(show_pid) == pid
         settings_menu = subprocess.run(['sb1', 'web-settings'], input='0\n', check=True, text=True, capture_output=True)
         assert address in settings_menu.stdout and '关闭域名访问' in settings_menu.stdout
+        subprocess.run(['bash', 'install.sh', '--local'], check=True)
+        assert manager.backend.call('is-active', '--quiet', domain_web.SOCKET, required=False)
+        assert not manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
+        assert (manager.root / domain_web.SETTING).read_bytes() == original_setting
+        expected_version = Path('VERSION').read_text().strip()
+        assert current_version.read_text().strip() == expected_version
+        conn = LocalHTTPS(fixture.domain, public_port, context=fixture.context(), timeout=8)
+        try:
+            conn.request('GET', '/login')
+            response = conn.getresponse()
+            expected = ('/app.js?v=' + expected_version).encode()
+            assert response.status == 200 and expected in response.read()
+        finally:
+            conn.close()
+        assert subprocess.check_output(show_pid) != pid
+        print('PASS: upgraded HTTPS keeps its socket and serves the new release on the next request', flush=True)
     finally:
         with manager.lock():
             domain_web.disable(manager)

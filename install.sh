@@ -130,6 +130,16 @@ if ! flock -n 9; then
     exit 1
 fi
 stage=$(mktemp -d "$APP/.install-XXXXXXXX")
+refresh_domain_web() {
+    # The socket remains available. Only discard the worker which imported
+    # the templates and assets from the previous release.
+    if [[ -f $STATE/web-domain.json ]] && systemctl is-active --quiet socks-relay-web.socket \
+            && systemctl is-active --quiet socks-relay-web.service; then
+        if ! systemctl stop socks-relay-web.service; then
+            echo '提示：网页后台仍可能显示旧版。请执行 systemctl stop socks-relay-web.service 后刷新网页。' >&2
+        fi
+    fi
+}
 cleanup() {
     local rc=$?
     if (( completed == 0 )); then
@@ -184,6 +194,7 @@ else:
     for row in m.rows():
         m.backend.apply(row['port'], row)
 PY
+                refresh_domain_web
             fi
         fi
         echo '错误：安装未完成；原有中转数据已保留，已切换的程序会尝试回滚。' >&2
@@ -432,6 +443,7 @@ if [[ ! -L /usr/local/bin/sb1 ]]; then
     ln -s /usr/local/bin/socks-menu /usr/local/bin/sb1
 fi
 completed=1
+refresh_domain_web
 echo '安装成功！执行 sb1，选 1 选择共享或独立，再粘贴完整 SOCKS5；选 16 查看连接信息。'
 echo '已有旧版中转：选 19 启用双模式；选 18 导出 Clash Verge/v2rayN 客户端文件。'
 echo '需要通过 MiSub 分发给小火箭/v2rayN：选 22 配置域名证书，普通 TUIC 链接即可使用系统证书验证。'
