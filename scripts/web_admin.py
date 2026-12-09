@@ -13,7 +13,7 @@ import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 from access import AccessError, share_links, validate_export_address
-from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, upstream_row, write_json
+from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, selected_ports, upstream_row, write_json
 from tuic_qr import build, png
 import web_views as views
 
@@ -50,6 +50,16 @@ def safe_destination(value):
     if value == '/add' or match and match.group(2) in (None, 'edit', 'qr'):
         return value
     return '/'
+
+
+def delete_selection(manager, value):
+    pointers = manager.pointers()
+    ports = selected_ports(value, pointers)
+    # The confirmation must refer to the exact nodes the user reviewed, even
+    # if a port is reconfigured or reused before submitting the form.
+    snapshot = {str(port): pointers[str(port)] for port in ports}
+    version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode('ascii')).hexdigest()
+    return ports, version
 
 
 class AdminServer(HTTPServer):
@@ -228,7 +238,17 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return self.response(200, views.login(destination))
             if not self.authenticated():
                 return self.redirect('/login?next=' + quote(safe_destination(target.path), safe='/'))
-            self.page(target.path, activity=target.query == 'activity=1')
+            if target.path in ('/', '/delete'):
+                query = parse_qs(target.query, max_num_fields=4)
+                activity = query.get('activity') == ['1']
+                if target.path == '/delete':
+                    with self.server.manager.lock(wait=False, read_only=True):
+                        ports, version = delete_selection(self.server.manager, query.get('ports', [''])[0])
+                        rows = [self.server.manager.row(port, with_note=True) for port in ports]
+                    return self.response(200, views.delete_confirmation(rows, self.csrf, version, activity))
+                deleted = query.get('deleted', [''])[0]
+                return self.page('/', activity=activity, deleted=int(deleted) if re.fullmatch(r'[1-9][0-9]{0,3}', deleted) else 0)
+            self.page(target.path)
         except OperationBusy as exc:
             self.error(409, str(exc), True)
         except (AccessError, Error) as exc:
@@ -236,7 +256,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         except (OSError, KeyError, TypeError, ValueError):
             self.error(500, '暂时无法读取后台或节点配置，请从 VPS 终端检查状态。')
 
-    def page(self, path, activity=False):
+    def page(self, path, activity=False, deleted=0):
         manager = self.server.manager
         csrf = self.csrf
         match = NODE.fullmatch(path)
@@ -269,7 +289,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             if activity:
                 from web_activity import snapshot
                 observed = snapshot(rows, manager.log)
-            return self.response(200, views.index(rows, locations, csrf, address, warning, checked, observed))
+            return self.response(200, views.index(rows, locations, csrf, address, warning, checked, observed, deleted))
         if action == 'edit':
             return self.response(200, views.edit(row, csrf))
         if action in ('qr', 'qr.png'):
@@ -332,6 +352,14 @@ class AdminHandler(BaseHTTPRequestHandler):
                 if self.session == self.server.session:
                     self.server.session = self.server.csrf = ''
             return self.redirect('/login', ('Set-Cookie', self.cookie('')))
+        if path == '/delete':
+            with manager.lock(wait=False):
+                ports, version = delete_selection(manager, fields.get('ports', ''))
+                if fields.get('version') != version:
+                    return self.error(409, '所选中转已变更，请返回列表重新选择。', True)
+                manager.apply(dict.fromkeys(ports))
+            activity = '&activity=1' if fields.get('activity') == '1' else ''
+            return self.redirect('/?deleted=' + str(len(ports)) + activity)
         match = NODE.fullmatch(path)
         action = match.group(2) if match else ''
         if path != '/add' and action not in ('edit', 'detect', 'note'):

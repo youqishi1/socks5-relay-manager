@@ -51,6 +51,9 @@ button:hover, .button:hover { filter: brightness(1.17); }
 .secondary { color: var(--primary); background: var(--panel); border-color: var(--outline); }
 .subtle { color: var(--primary); background: transparent; }
 .small { min-height: 34px; padding: 4px 11px; font-size: 14px; }
+.danger { background: var(--error-ink); color: var(--on-primary); }
+.danger-secondary { color: var(--error-ink); background: var(--panel); border-color: var(--error-ink); }
+.danger, .danger-secondary, #batch-delete, .delete-controls button, .delete-confirm .button { min-height: 44px; }
 button:disabled { opacity: .6; cursor: wait; }
 :focus-visible { outline: 3px solid var(--outline); outline-offset: 3px; }
 .buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -67,7 +70,15 @@ textarea { resize: vertical; min-height: 65px; background: var(--surface-low); }
 .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; }
 .search { max-width: 375px; border-radius: 999px; padding-inline: 18px; }
 .note-filter { display: inline-flex; align-items: center; gap: 8px; margin: 0; min-height: 44px; cursor: pointer; }
-.note-filter input { width: 17px; min-height: 17px; margin: 0; accent-color: var(--primary); }
+.note-filter input, .delete-select input { width: 17px; min-height: 17px; margin: 0; accent-color: var(--primary); }
+.delete-select { display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; margin: 0; min-height: 44px; cursor: pointer; }
+.delete-controls { margin-bottom: 14px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+#delete-count, .delete-result { color: var(--primary); font-weight: 650; }
+.delete-result { margin-bottom: 14px; }
+.delete-summary { padding: 0; margin: 14px 0 0; list-style: none; }
+.delete-summary li { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+.delete-summary small { display: block; }
+.panel > h1 + p { margin-top: 8px; }
 .table { overflow: hidden; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 14px 13px; vertical-align: middle; }

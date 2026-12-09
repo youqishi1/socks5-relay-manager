@@ -156,11 +156,15 @@ try:
     survivor_unit = manager.backend.unit(rows[1]['port'])
     survivor_pid = subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID'])
     front_pid = subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID'])
-    with manager.lock():
-        manager.apply({rows[0]['port']: None})
+    target_ports = (rows[0]['port'], rows[2]['port'])
+    selection = ','.join(map(str, target_ports))
+    deleted = subprocess.run(['sb1'], input=f'3\n{selection}\ny\n0\n',
+                             text=True, capture_output=True, check=True)
+    assert '已删除 2 条中转' in deleted.stdout
+    assert all(str(port) not in manager.pointers() and not manager.backend.active(port) for port in target_ports)
     assert subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID']) == survivor_pid
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == front_pid
-    print('PASS: single deletion preserves other service PID', flush=True)
+    print('PASS: menu batch deletion stops only selected independent nodes', flush=True)
     with manager.lock():
         bad = copy.deepcopy(rows[1])
         bad['upstream_password'] = 'incorrect'

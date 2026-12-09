@@ -2,6 +2,7 @@
 
 const search = document.querySelector('#search');
 const unassigned = document.querySelector('#unassigned');
+const idleOnly = document.querySelector('#idle-only');
 const filterEmpty = document.querySelector('#filter-empty');
 const relayCount = document.querySelector('#relay-count');
 const copyList = document.querySelector('#copy-list');
@@ -10,6 +11,9 @@ const detectStatus = document.querySelector('#detect-status');
 const relayTable = document.querySelector('#relay-rows');
 const relayRows = Array.from(document.querySelectorAll('#relay-rows tr'));
 const detectButtons = Array.from(document.querySelectorAll('[data-detect]'));
+const batchDelete = document.querySelector('#batch-delete');
+const deleteControls = document.querySelector('#delete-controls');
+const deleteChecks = Array.from(document.querySelectorAll('[data-delete-node]'));
 let detecting = false;
 
 function missingRows() {
@@ -25,7 +29,7 @@ function applyFilters() {
   const query = search.value.trim().toLowerCase();
   relayRows.forEach((row) => {
     const hasNote = !row.querySelector('[data-node-note]').hidden;
-    row.hidden = (unassigned.checked && hasNote) ||
+    row.hidden = (unassigned.checked && hasNote) || (idleOnly?.checked && row.dataset.idle !== 'yes') ||
       (query && !row.textContent.toLowerCase().includes(query));
   });
   const visible = relayRows.filter((row) => !row.hidden);
@@ -33,13 +37,49 @@ function applyFilters() {
   relayCount.textContent = (visible.length === relayRows.length ? visible.length :
     visible.length + ' / ' + relayRows.length) + ' 条中转';
   if (copyList) copyList.disabled = !visible.some((row) => row.querySelector('[data-share]'));
+  updateDeleteSelection();
   updateDetectControls();
+}
+
+function updateDeleteSelection() {
+  if (!deleteControls) return;
+  const selected = [];
+  deleteChecks.forEach((check) => {
+    if (check.closest('tr').hidden) check.checked = false;
+    if (check.checked) selected.push(check.value);
+  });
+  deleteControls.elements.ports.value = selected.join(',');
+  document.querySelector('#delete-count').textContent = '已选 ' + selected.length + ' 条';
+  deleteControls.querySelector('button[type=submit]').disabled = selected.length === 0;
+}
+
+if (batchDelete) {
+  function toggleSelection(open) {
+    batchDelete.setAttribute('aria-expanded', String(open));
+    deleteControls.hidden = !open;
+    deleteChecks.forEach((check) => {
+      check.closest('label').hidden = !open;
+      if (!open) check.checked = false;
+    });
+    updateDeleteSelection();
+  }
+  batchDelete.hidden = false;
+  batchDelete.addEventListener('click', () => toggleSelection(deleteControls.hidden));
+  document.querySelector('#cancel-selection').addEventListener('click', () => {
+    toggleSelection(false);
+    batchDelete.focus();
+  });
+  deleteChecks.forEach((check) => check.addEventListener('change', updateDeleteSelection));
 }
 
 if (search) {
   unassigned.closest('label').hidden = false;
   search.addEventListener('input', applyFilters);
   unassigned.addEventListener('change', applyFilters);
+  if (idleOnly) {
+    idleOnly.closest('label').hidden = false;
+    idleOnly.addEventListener('change', applyFilters);
+  }
   applyFilters();
 }
 

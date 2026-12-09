@@ -83,9 +83,10 @@ def activity_status(value):
     return f'<small class="activity-now">{text(text_status)}</small><small>{text(recent_status)}</small>'
 
 
-def index(rows, locations, csrf, address=None, warning='', checked=(), activity=None):
+def index(rows, locations, csrf, address=None, warning='', checked=(), activity=None, deleted=0):
     entries = []
     has_links = False
+    activity_query = '&amp;activity=1' if activity is not None else ''
     for row in rows:
         port = row['port']
         front = row.get('access')
@@ -95,11 +96,13 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
         has_links = has_links or bool(copies)
-        observed = activity_status(activity[port]) if activity is not None and port in activity else ''
+        observation = (activity or {}).get(port)
+        observed = activity_status(observation) if observation else ''
         detect = (f'<button type="button" class="small secondary" data-detect="/nodes/{port}/detect">检测</button>'
                   if row['enabled'] else '')
         note = row.get('note', '')
-        entries.append(f'''<tr data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] else 'no'}">
+        idle = observation and observation['connections'] == 0
+        entries.append(f'''<tr data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] else 'no'}" data-idle="{'yes' if idle else 'no'}">
 <td data-label="中转"><a class="entry" href="/nodes/{port}">{port}</a>
 <small>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</small>
 <span class="node-note" data-node-note{'' if note else ' hidden'}>{text(note)}</span>
@@ -114,7 +117,10 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
 <td data-label="当前上游" class="mono">{upstream}</td>
 <td data-label="实测出口"><span data-exit-result>{text(exit_text(row, locations, checked))}</span>{detect}</td>
 <td data-label="模式 / 状态">{topology(row)}<small class="state">{status}</small>{observed}</td>
-<td class="actions" data-label="操作"><div class="buttons row-actions">{copies}{qr_link}<a class="button small secondary" href="/nodes/{port}/edit">修改</a></div></td>
+<td class="actions" data-label="操作"><div class="buttons row-actions">{copies}{qr_link}<a class="button small secondary" href="/nodes/{port}/edit">修改</a>
+<a class="button small danger-secondary" aria-label="删除中转 {port}" href="/delete?ports={port}{activity_query}">删除</a>
+<label class="delete-select" hidden><input type="checkbox" value="{port}" data-delete-node><span>选择</span><span class="sr-only">中转 {port}</span></label>
+</div></td>
 </tr>''')
     table = ('''<div class="table"><table aria-label="中转列表"><thead><tr><th scope="col">中转</th>
 <th scope="col">入口端口</th><th scope="col">当前上游</th><th scope="col">实测出口</th>
@@ -122,11 +128,20 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
              + f'<tbody id="relay-rows" data-csrf="{text(csrf)}">'
              + ''.join(entries) + '</tbody></table><p class="empty" id="filter-empty" hidden>没有匹配的中转。</p></div>'
              if rows else '<p class="empty panel">还没有中转。点击「添加中转」开始。</p>')
-    search = ('''<div class="filters">
+    idle_filter = ('<label class="note-filter" hidden><input id="idle-only" type="checkbox">只看当前无连接</label>'
+                   if activity is not None else '')
+    search = (f'''<div class="filters">
 <label class="sr-only" for="search">搜索中转</label><input id="search" class="search"
 type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">
-<label class="note-filter" hidden><input id="unassigned" type="checkbox">只看未备注</label>
+<label class="note-filter" hidden><input id="unassigned" type="checkbox">只看未备注</label>{idle_filter}
 </div>''' if rows else '')
+    batch = '<button class="secondary" id="batch-delete" type="button" aria-expanded="false" aria-controls="delete-controls" hidden>批量删除</button>' if rows else ''
+    batch_form = (f'''<form class="buttons delete-controls" id="delete-controls" action="/delete" method="get" hidden>
+{hidden("ports", "")}{hidden("activity", "1" if activity is not None else "")}
+<span id="delete-count" role="status">已选 0 条</span>
+<button class="danger-secondary" type="submit" disabled>核对所选节点</button><button type="button" class="subtle" id="cancel-selection">取消选择</button>
+</form>''' if rows else '')
+    deleted_message = f'<p class="delete-result" role="status">已删除 {deleted} 条中转。</p>' if deleted else ''
     copy_all = '<button class="secondary" type="button" id="copy-list">复制当前列表链接</button>' if has_links else ''
     can_detect = any(row['enabled'] for row in rows)
     detect_all = '<button class="secondary" type="button" id="detect-missing">检测未测出口</button>' if can_detect else ''
@@ -142,8 +157,27 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
     copy_result = ('''<p id="copy-status" class="muted copy-status" role="status" hidden></p>
 <textarea id="copy-fallback" rows="3" readonly aria-label="待复制的节点链接" hidden></textarea>''' if has_links else '')
     return page('中转列表', f'''<div class="heading"><div><h1>中转列表</h1><p class="muted" id="relay-count" aria-live="polite">{len(rows)} 条中转</p></div>
-<div class="buttons">{usage}{detect_all}{copy_all}<a class="button" href="/add"><span aria-hidden="true">＋</span> 添加中转</a></div></div>
-{alert(warning)}{search}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
+<div class="buttons">{usage}{detect_all}{copy_all}{batch}<a class="button" href="/add"><span aria-hidden="true">＋</span> 添加中转</a></div></div>
+{alert(warning)}{deleted_message}{search}{batch_form}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
+
+
+def delete_confirmation(rows, csrf, version, activity):
+    back = '/?activity=1' if activity else '/'
+    ports = ','.join(str(row['port']) for row in rows)
+    items = ''.join(
+        f'<li><strong>{row["port"]}</strong> {text(row.get("note") or "未备注")}'
+        f'<small class="mono">{text(row["upstream_host"])}:{row["upstream_port"]} · {topology(row)}</small></li>'
+        for row in rows
+    )
+    warning = alert('删除会重启共享入口，组内其他连接可能短暂断开。') if any(row.get('shared') for row in rows) else ''
+    title = f'删除 {len(rows)} 条中转'
+    return page(title, f'''<section class="panel">
+<h1>{title}</h1><p class="muted">删除后，以下节点的连接和分享链接将失效。</p>
+<ul class="delete-summary">{items}</ul>{warning}
+<form method="post" action="/delete" class="delete-confirm" data-save="正在删除…">
+{hidden("csrf", csrf)}{hidden("ports", ports)}{hidden("version", version)}{hidden("activity", "1" if activity else "")}
+<div class="buttons"><a class="button secondary" href="{back}">取消</a><button class="danger" type="submit">确认删除</button></div>
+</form></section>''', csrf, 'form-layout')
 
 
 def edit(row, csrf, error='', *, draft=None):

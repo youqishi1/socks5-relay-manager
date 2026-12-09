@@ -1212,6 +1212,34 @@ def configure_topology(manager):
     print('已切换 ' + str(len(changes)) + ' 个入口。原有链接可继续使用，无需重新导入。')
 
 
+def selected_ports(value, available):
+    ports = set(re.split(r'\s*[,，]\s*', value.strip()))
+    if ports - available.keys():
+        raise Error('请选择存在的中转端口，多个端口用逗号分隔。')
+    return sorted(map(int, ports))
+
+
+def delete_relays(manager):
+    rows = {str(row['port']): row for row in manager.rows(with_note=True)}
+    if not rows:
+        print('暂无可删除的中转。')
+        return
+    for port, row in rows.items():
+        print(port + ' | ' + (row.get('note') or '未备注') + ' | '
+              + row['upstream_host'] + ':' + str(row['upstream_port']))
+    selection = ask('输入要删除的中转端口（多个用逗号分隔，0 返回）')
+    if selection == '0':
+        return
+    ports = selected_ports(selection, rows)
+    print('将删除 ' + '、'.join(str(port) + ('（' + rows[str(port)]['note'] + '）'
+          if rows[str(port)].get('note') else '') for port in ports) + '。')
+    if any(rows[str(port)].get('shared') for port in ports):
+        print('删除会重启共享入口，组内连接可能短暂断开。')
+    if confirm('确认删除这 ' + str(len(ports)) + ' 条中转？'):
+        manager.apply(dict.fromkeys(ports))
+        print('已删除 ' + str(len(ports)) + ' 条中转。')
+
+
 def uninstall(manager):
     from shared_access import UNIT
     from domain_web import disable as disable_domain_web
@@ -1352,13 +1380,7 @@ def menu(manager):
                 elif option in ('2', '8'):
                     show_rows(manager)
                 elif option == '3':
-                    row = select_row(manager)
-                    print('删除端口 ' + str(row['port']) + '，上游 ' + row['upstream_host'] + ':' + str(row['upstream_port']))
-                    if row.get('shared') and row['enabled']:
-                        print('删除会重启共享入口，组内连接可能短暂断开。')
-                    if confirm('确认删除？'):
-                        manager.apply({row['port']: None})
-                        print('已删除。')
+                    delete_relays(manager)
                 elif option == '5':
                     for row in manager.rows():
                         test_row(manager, row)

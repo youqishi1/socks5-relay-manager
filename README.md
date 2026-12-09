@@ -16,7 +16,7 @@ TCP 使用 Shadowsocks 2022，TUIC 使用 QUIC/TLS。两种入口共用公网端
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.6.6/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.6.7/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。
@@ -95,6 +95,8 @@ socks5://账号:密码@IP:端口
 
 首页点「查看使用情况」时，程序读取一次当前中转 TCP 连接和既有日志尾部，在每条节点旁显示连接状态和最近转发时间。最近转发也包含检测流量，未见记录表示本次读取范围内没有发现，不能推断节点从未被用过。需要新结果时点「刷新使用情况」，列表不自动轮询。
 
+删除不用的中转时，可在首页点「查看使用情况」并勾选「只看当前无连接」，结合最近转发时间判断。每条中转都有「删除」，多条可用「批量删除」勾选后一次核对确认。勾选和筛选在浏览器内完成。终端也可在菜单 **3** 中输入多个端口（逗号分隔），核对端口和备注后确认。删除共享节点时，同组其他连接可能短暂断开。
+
 **SSH 本机访问**：也可在电脑的 PowerShell 或终端建立 SSH 隧道并打开后台：
 
 ```bash
@@ -122,7 +124,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:18765 root@你�
 | --- | --- |
 | 1 | 完整 SOCKS5 自动部署 TCP + TUIC |
 | 2 / 8 | 查看中转 / 状态 |
-| 3 / 4 | 删除 / 修改指定中转 |
+| 3 / 4 | 删除一条或多条中转 / 修改指定中转 |
 | 5 / 6 | 全部 / 指定出口连通性 |
 | 7 / 9 | 重启指定中转及入口 / 查看日志 |
 | 10 / 11 | 备份 / 恢复 |

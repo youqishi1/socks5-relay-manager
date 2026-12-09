@@ -68,14 +68,18 @@ class Fixture:
         return self.row(port, with_note=True)
 
     def pointers(self):
-        return {str(port): {} for port in self.data}
+        return {str(port): {'note': self.notes.get(port, '')} for port in self.data}
 
     def allocate(self):
         return next(port for port in range(20001, 20010) if port not in self.data)
 
     def apply(self, changes, *, notes=None):
         for port, row in changes.items():
-            self.data[port] = manager.validate(copy.deepcopy(row))
+            if row is None:
+                del self.data[port]
+                self.notes.pop(port, None)
+            else:
+                self.data[port] = manager.validate(copy.deepcopy(row))
         self.notes.update(notes or {})
         self.writes += 1
 
@@ -306,6 +310,35 @@ class WebTests(unittest.TestCase):
         self.assertEqual(instance.row(port, with_note=True)['note'], '巴西办公')
         instance.set_note(port, '')
         self.assertNotIn('note', instance.row(port, with_note=True))
+
+    def test_delete_confirms_exact_targets_and_batches_one_write(self):
+        self.assertEqual(self.call('/delete?ports=20001')[0], 303)
+        self.login()
+        row = self.instance.row(20001)
+        self.instance.data[20002] = dict(row, port=20002, shared=True)
+        self.instance.data[20003] = dict(row, port=20003, access=None)
+        self.instance.notes[20002] = '备用 <A>'
+        path = '/delete?ports=20001,20002&activity=1'
+        self.assertEqual(self.call('/delete?ports=20001,29999')[0], 400)
+        status, _, body = self.call(path)
+        self.assertEqual(status, 200)
+        preview = body.decode()
+        self.assertIn('备用 &lt;A&gt;', preview)
+        self.assertIn('共享入口', preview)
+        self.assertNotIn('initial-fixture-secret', preview)
+        _, version = web_admin.delete_selection(self.instance, '20001,20002')
+        self.assertIn(f'name="version" value="{version}"', preview)
+        form = dict(csrf=self.server.csrf, ports='20001,20002', version=version, activity='1')
+        self.assertEqual(self.call('/delete', dict(form, csrf='invalid'))[0], 403)
+        self.assertEqual(self.call('/delete', dict(form, ports='20003'))[0], 409)
+        self.instance.notes[20002] = '已换用途'
+        self.assertEqual(self.call('/delete', form)[0], 409)
+        self.assertEqual(self.instance.writes, 0)
+        _, version = web_admin.delete_selection(self.instance, '20001,20002')
+        status, headers, _ = self.call('/delete', dict(form, version=version))
+        self.assertEqual((status, headers['Location']), (303, '/?deleted=2&activity=1'))
+        self.assertEqual(list(self.instance.data), [20003])
+        self.assertEqual((self.instance.writes, self.instance.probes), (1, 0))
 
     def test_usage_reads_existing_sockets_and_log_only_when_requested(self):
         self.login()
