@@ -1,13 +1,18 @@
 """Actual installer, systemd startup, repeat install, rollback and persistence."""
 import copy
 import contextlib
+import fcntl
 import http.client
 import io
 import os
 from pathlib import Path
+import pty
+import select
 import socket
+import struct
 import subprocess
 import sys
+import termios
 import time
 from unittest.mock import patch
 from urllib.parse import quote
@@ -16,6 +21,53 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_relay import m, serve, Target, Upstream, PASSWORD
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import access
+
+
+def delete_from_tty():
+    master, terminal = pty.openpty()
+    try:
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 9, 42, 0, 0))
+        process = subprocess.Popen(['sb1'], stdin=terminal, stdout=terminal, stderr=terminal,
+                                   env={**os.environ, 'TERM': 'xterm', 'PYTHONIOENCODING': 'utf-8'})
+    except Exception:
+        os.close(master)
+        raise
+    finally:
+        os.close(terminal)
+    try:
+        pending = b''
+        for keys, message in [
+            (b'', '请输入选项'),
+            (b'3\n', '已选 0 条'),
+            (b' ', '已选 1 条'),
+            (b'\x1b[B\x1b[B', '3/3'),
+            (b' ', '已选 2 条'),
+            (b'\r', '核对 2 条待删除中转'),
+            (b'\r', '已选 2 条'),  # Enter on the default action goes back.
+            (b'\r', '核对 2 条待删除中转'),
+            (b'\x1b', '已选 2 条'),
+            (b'\r', '核对 2 条待删除中转'),
+            (b'\x1b[C', '> 确认删除'),
+            (b'\r', '已删除 2 条中转'),
+            (b'', '请输入选项'),
+        ]:
+            if keys:
+                os.write(master, keys)
+            marker = message.encode()
+            deadline = time.monotonic() + 10
+            while marker not in pending:
+                ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
+                if not ready:
+                    raise AssertionError(f'Terminal did not show {message!r}: {pending[-1400:]!r}')
+                pending += os.read(master, 65536)
+            pending = pending.split(marker, 1)[1]
+        os.write(master, b'0\n')
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
 
 if os.geteuid() != 0 or os.environ.get('RELAY_DISPOSABLE_HOST') != 'YES':
     raise SystemExit('只允许在明确标记的可丢弃 root 测试主机运行。')
@@ -157,10 +209,7 @@ try:
     survivor_pid = subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID'])
     front_pid = subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID'])
     target_ports = (rows[0]['port'], rows[2]['port'])
-    selection = ','.join(map(str, target_ports))
-    deleted = subprocess.run(['sb1'], input=f'3\n{selection}\ny\n0\n',
-                             text=True, capture_output=True, check=True)
-    assert '已删除 2 条中转' in deleted.stdout
+    delete_from_tty()
     assert all(str(port) not in manager.pointers() and not manager.backend.active(port) for port in target_ports)
     assert subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID']) == survivor_pid
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == front_pid

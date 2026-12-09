@@ -1219,25 +1219,41 @@ def selected_ports(value, available):
     return sorted(map(int, ports))
 
 
-def delete_relays(manager):
-    rows = {str(row['port']): row for row in manager.rows(with_note=True)}
-    if not rows:
-        print('暂无可删除的中转。')
-        return
+def prompt_delete_ports(rows):
+    # Keep the existing input protocol for redirected stdin and basic terminals.
     for port, row in rows.items():
         print(port + ' | ' + (row.get('note') or '未备注') + ' | '
               + row['upstream_host'] + ':' + str(row['upstream_port']))
     selection = ask('输入要删除的中转端口（多个用逗号分隔，0 返回）')
     if selection == '0':
-        return
+        return []
     ports = selected_ports(selection, rows)
     print('将删除 ' + '、'.join(str(port) + ('（' + rows[str(port)]['note'] + '）'
           if rows[str(port)].get('note') else '') for port in ports) + '。')
     if any(rows[str(port)].get('shared') for port in ports):
         print('删除会重启共享入口，组内连接可能短暂断开。')
-    if confirm('确认删除这 ' + str(len(ports)) + ' 条中转？'):
+    return ports if confirm('确认删除这 ' + str(len(ports)) + ' 条中转？') else []
+
+
+def delete_relays(manager):
+    from relay_picker import available, choose
+
+    with manager.lock(read_only=True):
+        pointers = manager.pointers()
+        rows = {port: manager.row(port, pointers[port], with_note=True)
+                for port in sorted(pointers, key=int)}
+    if not rows:
+        print('暂无可删除的中转。')
+        return
+    ports = choose(list(rows.values())) if available() else prompt_delete_ports(rows)
+    if not ports:
+        return
+    with manager.lock():
+        current = manager.pointers()
+        if any(current.get(str(port)) != pointers[str(port)] for port in ports):
+            raise Error('所选中转已变更，请重新选择。')
         manager.apply(dict.fromkeys(ports))
-        print('已删除 ' + str(len(ports)) + ' 条中转。')
+    print('已删除 ' + str(len(ports)) + ' 条中转。')
 
 
 def uninstall(manager):
@@ -1321,6 +1337,9 @@ def menu(manager):
                 from domain_web import configure, open_dashboard
                 (open_dashboard if option == '28' else configure)(manager)
                 continue
+            if option == '3':
+                delete_relays(manager)
+                continue
             with manager.lock():
                 if option == '1':
                     enable_dual(manager)
@@ -1379,8 +1398,6 @@ def menu(manager):
                     configure(manager)
                 elif option in ('2', '8'):
                     show_rows(manager)
-                elif option == '3':
-                    delete_relays(manager)
                 elif option == '5':
                     for row in manager.rows():
                         test_row(manager, row)
