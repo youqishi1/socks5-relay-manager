@@ -1,5 +1,6 @@
 """On-demand evidence of relay activity from existing sockets and log tails."""
 from collections import Counter
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -57,12 +58,63 @@ def last_forwarded(path, port, limit):
     return None
 
 
+def endpoint(ip, port):
+    address = ipaddress.ip_address(ip.strip('[]'))
+    return getattr(address, 'ipv4_mapped', None) or address, int(port)
+
+
+def lite_activity(rows):
+    # Only inspect established TCP sockets owned by the shared core. Multiple
+    # accounts on one address cannot be distinguished without traffic logging.
+    result = {r['port']: {'connections': None, 'recent': None, 'lite': '未读到上游连接' if r['enabled'] else '已暂停，无需检测'} for r in rows}
+    from shared_access import UNIT
+    try:
+        peers = {r['port']: endpoint(r['resolved_ip'], r['upstream_port']) for r in rows if r['enabled']}
+        if not peers:
+            return result
+        pid_info = subprocess.run(['systemctl', 'show', UNIT, '-p', 'MainPID'], capture_output=True,
+                                  text=True, timeout=2)
+        pid = pid_info.stdout.partition('=')[2].strip()
+        if pid_info.returncode or not pid.isdecimal() or pid == '0':
+            return result
+        owner = re.compile(r'pid=' + pid + r'[,)]')
+        ports = {peer[1] for peer in peers.values()}
+        if len(ports) > 512:
+            return result
+        expr = '( ' + ' or '.join(f'dport = :{port}' for port in sorted(ports)) + ' )'
+        sockets = subprocess.run(['ss', '-Hntp', 'state', 'established', expr],
+                                 capture_output=True, text=True, timeout=2)
+        if sockets.returncode:
+            return result
+        counts = Counter()
+        for line in sockets.stdout.splitlines():
+            fields = line.split(None, 4)
+            if len(fields) < 4:
+                return result
+            key = endpoint(*fields[3].rsplit(':', 1))
+            if len(fields) < 5 or 'pid=' not in fields[4]:
+                return result
+            if owner.search(fields[4]):
+                counts[key] += 1
+        multiplicity = Counter(peers.values())
+        for port, peer in peers.items():
+            if multiplicity[peer] > 1:
+                result[port]['lite'] = '同一上游，无法区分节点'
+            else:
+                result[port].update(connections=counts[peer], lite='当前上游 TCP 连接')
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError):
+        pass
+    return result
+
+
 def snapshot(rows, log_dir):
-    ports = {row['port'] for row in rows}
-    if not ports:
-        return {}
-    limit = min(TAIL_LIMIT, LOG_BUDGET // len(ports))
-    counts = connected_ports(ports)
-    return {port: {'connections': None if counts is None else counts[port],
-                   'recent': last_forwarded(Path(log_dir) / f'relay-{port}.log', port, limit)}
-            for port in ports}
+    lite = [row for row in rows if row.get('lite')]
+    result = lite_activity(lite) if lite else {}
+    ports = {row['port'] for row in rows if not row.get('lite')}
+    if ports:
+        limit = min(TAIL_LIMIT, LOG_BUDGET // len(ports))
+        counts = connected_ports(ports)
+        for port in ports:
+            result[port] = {'connections': None if counts is None else counts[port],
+                            'recent': last_forwarded(Path(log_dir) / f'relay-{port}.log', port, limit)}
+    return result

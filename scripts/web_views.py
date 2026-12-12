@@ -7,6 +7,7 @@ from pathlib import Path
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
+from shared_access import MODES, topology as mode_for
 
 VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
 
@@ -62,7 +63,7 @@ def exit_text(row, locations, checked=()):
 
 
 def topology(row):
-    return ('共享' if row.get('shared') else '独立') if row.get('access') else '原生 SOCKS5'
+    return MODES[mode_for(row)] if row.get('access') else '原生 SOCKS5'
 
 
 def has_qr(row):
@@ -86,6 +87,9 @@ def copy_buttons(row, links):
 def activity_status(value):
     count, recent = value['connections'], value['recent']
     text_status = '连接状态未读到' if count is None else ('有连接（' + str(count) + '）' if count else '当前未见连接')
+    if value.get('lite'):
+        status = value['lite'] if count is None else f"上游 TCP 连接 {count} 条"
+        return f'<small class="activity-now">{text(status)}</small>'
     recent_status = '最近转发 ' + recent if recent else '近期日志未见转发'
     return f'<small class="activity-now">{text(text_status)}</small><small>{text(recent_status)}</small>'
 
@@ -110,7 +114,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
                   if row['enabled'] else '')
         note = row.get('note', '')
         idle = observation and observation['connections'] == 0
-        entries.append(f'''<tr data-toggle="{toggle}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
+        entries.append(f'''<tr data-toggle="{toggle}" data-mode="{mode_for(row) if row.get('access') else 'raw'}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
 <td data-label="中转"><a class="entry" href="/nodes/{port}">{port}</a>
 <small>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</small>
 <span class="node-note" data-node-note{'' if note else ' hidden'}>{text(note)}</span>
@@ -144,11 +148,15 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
 <label class="sr-only" for="search">搜索中转</label><input id="search" class="search"
 type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">
 <label class="note-filter" hidden><input id="unassigned" type="checkbox">只看未备注</label>{idle_filter}
+<label class="note-filter" hidden><input id="lite-only" type="checkbox">只看极简</label>
 </div>''' if rows else '')
     batch = '<button class="secondary" id="batch-delete" type="button" aria-expanded="false" aria-controls="delete-controls" hidden>批量操作</button>' if rows else ''
     batch_form = (f'''<form class="buttons delete-controls" id="delete-controls" action="/delete" method="get" hidden>
 {hidden("ports", "")}{hidden("activity", "1" if activity is not None else "")}
 <span id="delete-count" role="status">已选 0 条</span>
+<button class="subtle" type="button" id="select-visible">全选当前</button>
+<button class="secondary" type="submit" formaction="/lite" disabled>转为极简</button>
+<button class="secondary" type="submit" formaction="/revert" disabled>还原模式</button>
 <button class="secondary" type="submit" formaction="/pause" disabled>批量暂停</button>
 <button class="secondary" type="submit" formaction="/resume" disabled>批量恢复</button>
 <button class="danger-secondary" type="submit" formaction="/delete" disabled>批量删除</button><button type="button" class="subtle" id="cancel-selection">取消选择</button>
@@ -166,7 +174,7 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
         if activity is not None:
             usage = ('<a class="button secondary" href="/?activity=1">刷新使用情况</a>'
                      '<a class="button subtle" href="/">隐藏使用情况</a>')
-            usage_hint = '<p class="muted activity-hint">连接为本次快照。最近转发取自当前日志尾部，含检测流量，时间以 VPS 为准。</p>'
+            usage_hint = '<p class="muted activity-hint">连接为本次快照，含检测流量。极简模式只显示当前上游 TCP 连接，其他模式的最近转发取自日志尾部，时间以 VPS 为准。</p>'
     detect_result = '<p id="detect-status" class="muted copy-status" role="status" hidden></p>' if can_detect else ''
     copy_result = ('''<p id="copy-status" class="muted copy-status" role="status" hidden></p>
 <textarea id="copy-fallback" rows="3" readonly aria-label="待复制的节点链接" hidden></textarea>''' if has_links else '')
@@ -178,17 +186,24 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
 def delete_confirmation(rows, csrf, version, activity, action='/delete'):
     back = '/?activity=1' if activity else '/'
     ports = ','.join(str(row['port']) for row in rows)
+    def transition(row):
+        if action == '/revert':
+            return topology(row) + ' → ' + MODES[row['previous_mode']]
+        return topology(row) + (' → 极简' if action == '/lite' else '')
+
     items = ''.join(
         f'<li><strong>{row["port"]}</strong> {text(row.get("note") or "未备注")}'
-        f'<small class="mono">{text(row["upstream_host"])}:{row["upstream_port"]} · {topology(row)}</small></li>'
+        f'<small class="mono">{text(row["upstream_host"])}:{row["upstream_port"]} · {transition(row)}</small></li>'
         for row in rows
     )
     verb, hint = {
+        '/lite': ('转为极简', '共用一个 sing-box 连接各自上游，停用所选节点的 3proxy。保留原链接和暂停状态，可随时还原。'),
+        '/revert': ('还原模式', '按下方列表恢复各自的运行方式，保留当前上游、原链接和暂停状态。'),
         '/delete': ('删除', '删除后，以下节点的连接和分享链接将失效。'),
         '/pause': ('暂停', '暂停会断开以下节点的连接。端口、账密和备注会保留，可随时恢复。'),
         '/resume': ('恢复', '恢复后可继续使用原链接。若有节点验证失败，本次操作将一起回滚。'),
     }[action]
-    shared = any(row.get('shared') and (row['enabled'] or action == '/resume') for row in rows)
+    shared = any((row.get('shared') or action == '/lite') and (row['enabled'] or action == '/resume') for row in rows)
     warning = alert('操作会重启共享入口，组内其他连接可能短暂断开。') if shared else ''
     title = f'{verb} {len(rows)} 条中转'
     style = 'danger' if action == '/delete' else 'primary'
@@ -205,8 +220,8 @@ def edit(row, csrf, error='', *, draft=None):
     draft = draft or {}
     port = row['port'] if row else None
     title = '修改中转 ' + str(port) if row else '添加中转'
-    selected = 'independent' if row and not row.get('shared') else 'shared'
-    if draft.get('mode') in ('shared', 'independent'):
+    selected = mode_for(row) if row else 'shared'
+    if draft.get('mode') in MODES:
         selected = draft['mode']
     note = ''
     if row is None:
@@ -218,9 +233,9 @@ def edit(row, csrf, error='', *, draft=None):
     mode = ''
     if not row or row.get('access'):
         options = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{name}</option>'
-                          for key, name in (('shared', '共享 sing-box'), ('independent', '独立 sing-box')))
+                          for key, name in (('shared', '共享 sing-box'), ('independent', '独立 sing-box'), ('lite', '极简 sing-box')))
         mode = f'''<label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
-<p class="muted field-note">加入或修改共享组时，组内连接可能短暂断开。</p>'''
+<p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>'''
     helper = '留空保留当前上游。需替换时，粘贴新 SOCKS5 的完整信息。' if row else '支持 IP:端口:账号:密码 或 socks5:// 链接。'
     target = '/nodes/' + str(port) + '/edit' if row else '/add'
     version = hidden('version', node_version(row.get('_pointer'))) if row else ''

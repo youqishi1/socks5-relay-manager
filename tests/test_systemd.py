@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import access
 
 
-def delete_from_tty():
+def run_from_tty(steps=None):
     master, terminal = pty.openpty()
     try:
         fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 9, 42, 0, 0))
@@ -36,7 +36,7 @@ def delete_from_tty():
         os.close(terminal)
     try:
         pending = b''
-        for keys, message in [
+        for keys, message in steps or [
             (b'', '请输入选项'),
             (b'3\n', '已选 0 条'),
             (b' ', '已选 1 条'),
@@ -230,7 +230,7 @@ try:
     survivor_pid = subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID'])
     front_pid = subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID'])
     target_ports = (rows[0]['port'], rows[2]['port'])
-    delete_from_tty()
+    run_from_tty()
     assert all(str(port) not in manager.pointers() and not manager.backend.active(port) for port in target_ports)
     assert subprocess.check_output(['systemctl', 'show', survivor_unit, '--property=MainPID']) == survivor_pid
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == front_pid
@@ -355,7 +355,7 @@ try:
     from shared_access import switch
     import statistics
 
-    def sample_group():
+    def sample_group(members=ports):
         # Sum proportional resident memory of the forwarding processes only,
         # with the same ports, credentials and local HTTP target in both modes.
         times = []
@@ -366,7 +366,7 @@ try:
                 times.append(elapsed)
         pss = 0
         processes = 0
-        for name in [UNIT] + [manager.backend.unit(p) for p in ports]:
+        for name in [UNIT] + [manager.backend.unit(p) for p in members]:
             prop = subprocess.check_output(['systemctl', 'show', name, '-p', 'MainPID'], text=True)
             pid = int(prop.partition('=')[2])
             if not pid:
@@ -384,6 +384,15 @@ try:
     with patch('builtins.input', side_effect=['all', '3']):
         m.configure_topology(manager)
     check_shared()
+    # A failing upstream must never leak into another route or direct fallback.
+    with patch.object(second, 'user', 'temporarily-unavailable'):
+        try:
+            manager.verify(manager.row(other_port))
+        except m.Error:
+            pass
+        else:
+            raise AssertionError('failed SOCKS authentication must fail closed')
+        assert manager.verify(manager.row(dual['port']))[0] == '127.0.0.2'
     lite_usage = sample_group()
     print(f'LITE METRICS (processes, PSS KiB, median local query ms): shared={baseline}, lite={lite_usage}', flush=True)
     assert baseline[0] == 3 and lite_usage[0] == 1
@@ -415,12 +424,32 @@ try:
         manager.apply({other_port: switch(manager.row(other_port), 'revert')})
     assert manager.backend.active(other_port) and not manager.backend.active(dual['port'])
     check_shared()
-    with patch('builtins.input', side_effect=['all', '4']):
-        m.configure_topology(manager)
+    run_from_tty([(b'', '请输入选项'), (b'26\n', '已选 0 条'), (b'A', '已选 2 条'),
+                  (b'\r', '选择运行方式'), (b'4\n', '已切换 1 个入口'), (b'', '请输入选项')])
     assert all(manager.backend.active(port) for port in ports)
     assert access.configs(manager.rows(), '203.0.113.1') == saved_links
     check_shared()
     print('PASS: lite SS/TUIC fixed routes, process count, mixed mode, pause, rollback and revert', flush=True)
+    # Reproduce the original ten-node layout with eight additional light users.
+    # Keep the same two active routes, and compare identical request sequences.
+    with manager.lock():
+        extra = {}
+        base = manager.row(dual['port'])
+        for number in range(20051, 20059):
+            extra[number] = dict(base, port=number, access=dict(base['access'], port=number + 10000))
+        members = [*ports, *extra]
+        manager.apply(extra)
+        check_shared()
+        shared_ten = sample_group(members)
+        manager.apply({p: switch(manager.row(p), 'lite') for p in members})
+        check_shared()
+        lite_ten = sample_group(members)
+        print(f'LITE METRICS 10 nodes (processes, PSS KiB, median local query ms): shared={shared_ten}, lite={lite_ten}', flush=True)
+        assert (shared_ten[0], lite_ten[0]) == (11, 1)
+        changes = {p: switch(manager.row(p), 'revert') for p in ports}
+        changes.update(dict.fromkeys(extra))
+        manager.apply(changes)
+    check_shared()
     group_pid = subprocess.check_output(['systemctl', 'show', UNIT, '--property=MainPID'])
     with manager.lock():
         bad = dict(manager.row(other['port']), upstream_password='incorrect')

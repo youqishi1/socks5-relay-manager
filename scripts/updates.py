@@ -187,6 +187,8 @@ def unpack(archive, folder, tag):
 
 def install(manager, item, app):
     app = Path(app)
+    if tuple(map(int, item['tag'][1:].split('.'))) < (1, 8, 0) and any(r.get('lite') for r in manager.rows()):
+        raise UpdateError('所选旧版不支持极简模式。请先用菜单 26 选择全部并按 4 还原模式。')
     archive = download(item, app / 'cache/downloads')
     with tempfile.TemporaryDirectory(prefix='socks-relay-update-') as temporary:
         folder = Path(temporary)

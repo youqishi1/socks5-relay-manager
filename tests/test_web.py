@@ -78,7 +78,7 @@ class Fixture:
     def allocate(self):
         return next(port for port in range(20001, 20010) if port not in self.data)
 
-    def apply(self, changes, *, notes=None):
+    def apply(self, changes, *, notes=None, verify=True):
         for port, row in changes.items():
             if row is None:
                 del self.data[port]
@@ -357,6 +357,29 @@ class WebTests(unittest.TestCase):
         self.assertIn('data-exit-ready="no"', page)
         self.assertIn('8.8.8.8', page)
         self.assertEqual(self.instance.probes, 0)
+
+    def test_lite_review_preserves_previous_layout_and_pause(self):
+        self.login()
+        ports = '20001,20002'
+        self.instance.data[20001].pop('shared', None)
+        self.instance.data[20002] = dict(self.instance.row(20001), port=20002, shared=True, enabled=False,
+                                         access=dict(self.instance.row(20001)['access'], port=30002))
+        original = self.instance.rows()
+        self.assertEqual(self.call('/revert?ports=' + ports)[0], 400)
+        for action in ['/lite', '/revert']:
+            status, _, body = self.call(action + '?ports=' + ports)
+            self.assertEqual(status, 200)
+            self.assertIn('→', body.decode())
+            _, version = web_admin.delete_selection(self.instance, ports, action)
+            form = dict(csrf=self.server.csrf, ports=ports, version=version)
+            self.assertEqual(self.call('/delete', form)[0], 409)
+            self.assertEqual(self.call(action, form)[0], 303)
+            self.assertEqual(self.call(action, form)[0], 400)
+            self.assertFalse(self.instance.row(20002)['enabled'])
+            if action == '/lite':
+                self.assertEqual([r['previous_mode'] for r in self.instance.rows()], ['independent', 'shared'])
+        self.assertEqual(self.instance.rows(), original)
+        self.assertEqual(self.instance.writes, 2)
 
     def test_pause_and_resume_require_review_of_the_same_action(self):
         self.login()

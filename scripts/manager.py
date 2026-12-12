@@ -166,7 +166,7 @@ def validate(row):
         except AccessError as exc:
             raise Error(str(exc)) from None
         if row['bind'] != '127.0.0.1':
-            raise Error('双模式中转的 3proxy 仅允许监听 127.0.0.1。')
+            raise Error('加密节点的本机 SOCKS5 仅允许监听 127.0.0.1。')
     return row
 
 
@@ -400,6 +400,11 @@ class Systemd:
 
     @staticmethod
     def shared_ready(unit, ports):
+        active, ready = Systemd.shared_status(unit, ports)
+        return active and all(port in ready for port, _ in ports)
+
+    @staticmethod
+    def shared_status(unit, ports):
         # The same process owns the whole group. Take one bounded snapshot per
         # protocol, still matching the exact PID, port and transport.
         result = subprocess.run(['systemctl', 'show', unit, '-p', 'MainPID', '-p', 'ActiveState'],
@@ -407,7 +412,8 @@ class Systemd:
         props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
         pid = props.get('MainPID', '')
         if result.returncode or props.get('ActiveState') != 'active' or not pid.isdecimal() or pid == '0':
-            return False
+            return False, set()
+        ready = {port for port, _ in ports}
         owner = re.compile(r'pid=' + pid + r'[,)]')
         for proto in ('t', 'u'):
             # 2xxxx are loopback TCP-only SOCKS listeners, 3xxxx are public.
@@ -418,16 +424,16 @@ class Systemd:
             result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :20001 and sport <= :39999 )'],
                                     capture_output=True, text=True, timeout=5)
             if result.returncode:
-                return False
+                ready.difference_update(required)
+                continue
             for line in result.stdout.splitlines():
                 fields = line.split(None, 5)
                 if len(fields) == 6 and owner.search(fields[5]):
                     number = fields[3].rsplit(':', 1)[-1]
                     if number.isdecimal() and (int(number) >= 30001 or fields[3] == '127.0.0.1:' + number):
                         required.discard(int(number))
-            if required:
-                return False
-        return True
+            ready.difference_update(required)
+        return True, ready
 
     def active(self, port):
         return self.call('is-active', '--quiet', self.unit(port), required=False)
@@ -863,7 +869,7 @@ class Manager:
                 row = self.row(port, pointer) if pointer else None
                 if row and row.get('lite'):
                     continue
-                if row and port not in old:
+                if row and (port not in old or self.row(port, old[port]).get('lite')):
                     log = self.log / f'relay-{port}.log'
                     if log.is_file() and log.stat().st_size:
                         with log.open('ab') as stream:
@@ -1200,7 +1206,7 @@ def export_dual(manager, refresh=False, *, cached_only=False):
         '同一套多端口配置只运行一个客户端，避免本机端口冲突。新增、删除或改密码后，菜单 18 重新导出并导入。',
         '自签模式通过配置内证书验证；MiSub/小火箭分发请先用菜单 22 配置域名证书，再使用普通 tuic:// 链接。私钥保留在 VPS，不包含在客户端文件中。',
         '公网入口同时需要允许对应 TCP 和 UDP 端口。云安全组由服务商控制；本程序不关闭防火墙或更改现有服务。',
-        '电脑 → 加密 TCP 或 TUIC → VPS 本机 3proxy → 固定上游 SOCKS5 → 网站；没有直连回退。',
+        '电脑 → 加密入口 → VPS 中转 → 固定上游 SOCKS5 → 网站；没有直连回退。',
         '应用 UDP 转发不启用。TUIC 使用 UDP 传输 TCP 请求。真实速度需要在青岛客户端用同一下载目标对比。',
         '']))
     print('客户端文件已生成：' + str(directory) + '（仅 root 可读）')
@@ -1233,7 +1239,7 @@ def enable_dual(manager, row=None):
     mode, note = None, ''
     if row is None or not row.get('access'):
         if any(existing['enabled'] and existing.get('shared') for existing in manager.rows()):
-            print('选择共享会重启现有共享入口，组内连接可能短暂断开。')
+            print('选择共享或极简会重启现有共享入口，组内连接可能短暂断开。')
         mode = choose_topology(default='1')
         if mode == '0':
             return
@@ -1244,7 +1250,7 @@ def enable_dual(manager, row=None):
     row['bind'], row['sources'] = '127.0.0.1', ['127.0.0.1']
     row['enabled'] = True
     if mode is not None:
-        add_access(manager, row, mode == '1')
+        add_access(manager, row, mode in ('1', '3'))
         if mode == '3':
             row = switch(row, 'lite')
     elif row.get('shared'):
@@ -1347,7 +1353,7 @@ def export_tuic(manager):
     for row in rows:
         if row['enabled']:
             lines.append('SOCKS5 127.0.0.1:' + str(row['port']) + '  账号：' + row['client_user'] + '  密码：' + row['client_password'])
-    lines += ['', '路径：电脑 → TUIC → VPS本机3proxy → 固定上游SOCKS5 → 网站。',
+    lines += ['', '路径：电脑 → TUIC → VPS 本机 SOCKS5 → 固定上游SOCKS5 → 网站。',
               'TUIC 服务必须允许访问本机 127.0.0.1 对应端口；若原服务拒绝私网/本机访问，需要定向允许这些端口。',
               '测速需固定同一上游、同一下载目标和同一时段；本机验证不等于已经提高青岛到VPS的真实吞吐。']
     atomic(directory / '使用说明.txt', '\n'.join(lines) + '\n')
@@ -1364,23 +1370,34 @@ def select_row(manager):
 
 
 def show_rows(manager):
-    for i, row in enumerate(manager.rows(with_note=True), 1):
-        if row.get('access'):
-            from shared_access import MODES, topology, unit_for
+    rows = manager.rows(with_note=True)
+    shared = [r for r in rows if r['enabled'] and r.get('shared')]
+    group_active, ready = False, set()
+    if shared:
+        from shared_access import UNIT
+        ports = [(r['access']['port'], r['access'].get('profile', 'compat') != 'compat') for r in shared]
+        ports.extend((r['port'], False) for r in shared if r.get('lite'))
+        group_active, ready = manager.backend.shared_status(UNIT, ports)
+    for i, row in enumerate(rows, 1):
         note = ' | 备注 ' + row['note'] if row.get('note') else ''
-        active = (manager.backend.call('is-active', '--quiet', unit_for(row), required=False)
-                  if row.get('lite') else manager.backend.active(row['port']))
+        active = row['enabled'] and (group_active if row.get('lite') else manager.backend.active(row['port']))
+        bound = row['enabled'] and (row['port'] in ready if row.get('lite') else listening(row['port'], row['bind']))
         print(str(i) + '. 端口 ' + str(row['port']) + ' | 上游 ' + row['upstream_host'] + ':' + str(row['upstream_port'])
               + ' | 客户端 ' + row['client_user'] + ' | ' + ('启用' if row['enabled'] else '停用')
               + ' | 服务 ' + ('运行中' if active and row['enabled'] else '未运行')
-              + ' | 监听 ' + ('是' if row['enabled'] and listening(row['port'], row['bind']) else '否') + note)
+              + ' | 监听 ' + ('是' if bound else '否') + note)
         if row.get('access'):
             from entrance_profiles import PROFILES, profile
+            from shared_access import MODES, topology, unit_for
             front = row['access']['port']
-            unit = unit_for(row)
-            active = row['enabled'] and manager.backend.call('is-active', '--quiet', unit, required=False)
             chosen = profile(row['access'])
-            owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=chosen != 'compat')
+            if row.get('shared'):
+                active = row['enabled'] and group_active
+                owns = active and front in ready
+            else:
+                unit = unit_for(row)
+                active = row['enabled'] and manager.backend.call('is-active', '--quiet', unit, required=False)
+                owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=chosen != 'compat')
             layout = MODES[topology(row)]
             print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + layout + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if chosen == 'compat' else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
             print('   TUIC 证书：' + ('公共 CA | 域名 ' + row['access']['server_name'] if row['access'].get('certificate_trust') == 'system' else '自签 | MiSub 分发请配置菜单 22'))

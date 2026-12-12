@@ -157,6 +157,13 @@ class Updates(unittest.TestCase):
                 run.assert_not_called()
                 manager.backup.assert_not_called()
 
+    def test_lite_downgrade_requires_revert_even_if_paused(self):
+        manager = Mock()
+        manager.rows.return_value = [{'lite': True, 'enabled': False}]
+        with patch.object(u, 'download') as download, self.assertRaisesRegex(u.UpdateError, '极简'):
+            u.install(manager, u.release(published('v1.7.0')), '.')
+        download.assert_not_called()
+
     def test_shared_downgrade_requires_return_to_independent_mode(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -14,10 +14,12 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from access import AccessError, share_links, validate_export_address
 from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, selected_ports, upstream_row, write_json
+from shared_access import MODES, switch
 from tuic_qr import build, png
 import web_views as views
 
 
+BATCH = ('/delete', '/pause', '/resume', '/lite', '/revert')
 PORT = 18765
 IDLE = 900
 LOCKOUT = 300
@@ -240,7 +242,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return self.response(200, views.login(destination))
             if not self.authenticated():
                 return self.redirect('/login?next=' + quote(safe_destination(target.path), safe='/'))
-            if target.path in ('/', '/delete', '/pause', '/resume'):
+            if target.path == '/' or target.path in BATCH:
                 query = parse_qs(target.query, max_num_fields=4)
                 activity = query.get('activity') == ['1']
                 if target.path != '/':
@@ -250,7 +252,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                     self.check_state(rows, target.path)
                     return self.response(200, views.delete_confirmation(rows, self.csrf, version, activity, target.path))
                 deleted = query.get('deleted', [''])[0]
-                notice = {'paused': '所选中转已暂停。', 'resumed': '所选中转已恢复。'}.get(query.get('result', [''])[0], '')
+                notice = {'paused': '所选中转已暂停。', 'resumed': '所选中转已恢复。',
+                          'lite': '已切换为极简模式，原链接可继续使用。', 'revert': '已还原原来的运行方式。'}.get(query.get('result', [''])[0], '')
                 return self.page('/', activity=activity, notice=notice,
                                  deleted=int(deleted) if re.fullmatch(r'[1-9][0-9]{0,3}', deleted) else 0)
             self.page(target.path)
@@ -263,6 +266,10 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def check_state(rows, action):
+        if action in ('/lite', '/revert'):
+            if any(not row.get('access') or bool(row.get('lite')) != (action == '/revert') for row in rows):
+                raise Error('请选择共享或独立节点转为极简，或只选择极简节点还原。')
+            return
         if action != '/delete' and any(row['enabled'] != (action == '/pause') for row in rows):
             raise Error('请只选择已启用的中转暂停，或只选择已暂停的中转恢复。')
 
@@ -397,7 +404,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 if self.session == self.server.session:
                     self.server.session = self.server.csrf = ''
             return self.redirect('/login', ('Set-Cookie', self.cookie('')))
-        if path in ('/delete', '/pause', '/resume'):
+        if path in BATCH:
             with manager.lock(wait=False):
                 ports, version = delete_selection(manager, fields.get('ports', ''), path)
                 if fields.get('version') != version:
@@ -408,8 +415,12 @@ class AdminHandler(BaseHTTPRequestHandler):
                 else:
                     rows = [manager.row(port) for port in ports]
                     self.check_state(rows, path)
-                    manager.apply({row['port']: dict(row, enabled=path == '/resume') for row in rows})
-                    result = 'result=' + ('paused' if path == '/pause' else 'resumed')
+                    if path in ('/lite', '/revert'):
+                        manager.apply({row['port']: switch(row, path[1:]) for row in rows}, verify=path == '/lite')
+                        result = 'result=' + path[1:]
+                    else:
+                        manager.apply({row['port']: dict(row, enabled=path == '/resume') for row in rows})
+                        result = 'result=' + ('paused' if path == '/pause' else 'resumed')
             activity = '&activity=1' if fields.get('activity') == '1' else ''
             return self.redirect('/?' + result + activity)
         match = NODE.fullmatch(path)
@@ -452,20 +463,18 @@ class AdminHandler(BaseHTTPRequestHandler):
 def save_node(manager, fields, previous=None):
     line, mode = fields.get('upstream', '').strip(), fields.get('mode', '')
     has_access = previous is None or bool(previous.get('access'))
-    if has_access and mode not in ('shared', 'independent'):
+    if has_access and mode not in MODES:
         raise Error('请选择有效的运行方式。')
     note = normalize_note(fields.get('note', '')) if previous is None else ''
     if not line and previous is None:
         raise Error('请粘贴完整 SOCKS5 信息。')
     row = upstream_row(manager, line, previous) if line else previous.copy()
     if previous is None:
-        add_access(manager, row, mode == 'shared')
+        add_access(manager, row, mode in ('shared', 'lite'))
     else:
         row['enabled'] = previous['enabled']
-        if has_access and mode == 'shared':
-            row['shared'] = True
-        else:
-            row.pop('shared', None)
+    if has_access:
+        row = switch(row, mode)
     if row != previous:
         options = {'private_notes': {row['port']: True}} if note and fields.get('private_note') == '1' else {}
         manager.apply({row['port']: row}, notes={row['port']: note} if note else None, **options)

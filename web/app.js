@@ -2,6 +2,8 @@
 
 const search = document.querySelector('#search');
 const unassigned = document.querySelector('#unassigned');
+const liteOnly = document.querySelector('#lite-only');
+const selectVisible = document.querySelector('#select-visible');
 const idleOnly = document.querySelector('#idle-only');
 const filterEmpty = document.querySelector('#filter-empty');
 const relayCount = document.querySelector('#relay-count');
@@ -29,7 +31,7 @@ function applyFilters() {
   const query = search.value.trim().toLowerCase();
   relayRows.forEach((row) => {
     const hasNote = !row.querySelector('[data-node-note]').hidden;
-    row.hidden = (unassigned.checked && hasNote) || (idleOnly?.checked && row.dataset.idle !== 'yes') ||
+    row.hidden = (liteOnly.checked && row.dataset.mode !== 'lite') || (unassigned.checked && hasNote) || (idleOnly?.checked && row.dataset.idle !== 'yes') ||
       (query && !row.textContent.toLowerCase().includes(query));
   });
   const visible = relayRows.filter((row) => !row.hidden);
@@ -50,10 +52,20 @@ function updateDeleteSelection() {
   });
   deleteControls.elements.ports.value = selected.join(',');
   document.querySelector('#delete-count').textContent = '已选 ' + selected.length + ' 条';
-  const actions = new Set(deleteChecks.filter((check) => check.checked).map((check) => check.closest('tr').dataset.toggle));
+  const checked = deleteChecks.filter((check) => check.checked).map((check) => check.closest('tr').dataset);
+  const visible = deleteChecks.filter((check) => !check.closest('tr').hidden);
+  selectVisible.disabled = !visible.length;
+  selectVisible.textContent = selected.length && visible.length === selected.length ? '取消全选' : '全选当前';
+  const allowed = {
+    delete: true,
+    lite: checked.every(({ mode }) => mode === 'shared' || mode === 'independent'),
+    revert: checked.every(({ mode }) => mode === 'lite'),
+    pause: checked.every(({ toggle }) => toggle === 'pause'),
+    resume: checked.every(({ toggle }) => toggle === 'resume'),
+  };
   deleteControls.querySelectorAll('button[type=submit]').forEach((button) => {
     const action = button.getAttribute('formaction').slice(1);
-    button.disabled = !selected.length || (action !== 'delete' && (actions.size !== 1 || !actions.has(action)));
+    button.disabled = !selected.length || !allowed[action];
   });
 }
 
@@ -67,6 +79,12 @@ if (batchDelete) {
     });
     updateDeleteSelection();
   }
+  selectVisible.addEventListener('click', () => {
+    const visible = deleteChecks.filter((check) => !check.closest('tr').hidden);
+    const select = visible.some((check) => !check.checked);
+    visible.forEach((check) => { check.checked = select; });
+    updateDeleteSelection();
+  });
   batchDelete.hidden = false;
   batchDelete.addEventListener('click', () => toggleSelection(deleteControls.hidden));
   document.querySelector('#cancel-selection').addEventListener('click', () => {
@@ -86,6 +104,8 @@ if (search) {
   unassigned.closest('label').hidden = false;
   search.addEventListener('input', applyFilters);
   unassigned.addEventListener('change', applyFilters);
+  liteOnly.closest('label').hidden = false;
+  liteOnly.addEventListener('change', applyFilters);
   if (idleOnly) {
     idleOnly.closest('label').hidden = false;
     idleOnly.addEventListener('change', applyFilters);

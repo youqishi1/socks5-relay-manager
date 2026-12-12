@@ -1,6 +1,8 @@
 """Regression checks for low-resource management. Only temporary relay state is used."""
 from pathlib import Path
 import sys
+import json
+import copy
 import tempfile
 import time
 import unittest
@@ -12,6 +14,7 @@ import certificates
 import manager as m
 import web_admin
 import web_activity
+import shared_access as group
 import test_certificates
 
 
@@ -40,6 +43,71 @@ class Maintenance(unittest.TestCase):
                      patch.object(self.manager, 'verify', return_value=('192.0.2.2', 8))):
             item.start()
             self.addCleanup(item.stop)
+
+    def test_lite_layout_isolated_profiles_and_rollback(self):
+        row = group.switch(dict(self.row, resolved_ip='192.0.2.1', upstream_password='only-upstream'), 'lite')
+        for invalid in (dict(row, shared=False), dict(row, lite=False), dict(row, previous_mode='lite')):
+            with self.assertRaises(m.Error):
+                m.validate(invalid)
+        self.assertNotIn('only-upstream', str(access.configs([row], '203.0.113.1')))
+        for profile, types in [('compat', ['shadowsocks', 'tuic']), ('tuic-only', ['tuic']),
+                               ('hysteria2-only', ['hysteria2'])]:
+            item = copy.deepcopy(row)
+            item['access'].update(profile=profile, certificate_trust='system', server_name='test.example',
+                                  hy2_password='a' * 40)
+            cfg = json.loads(group.render_group([(item, 'one'), (self.other, 'two')]))
+            inlets = cfg['inbounds'][:-2]
+            self.assertEqual([x['type'] for x in inlets], types + ['socks'])
+            self.assertEqual(inlets[-1]['listen'], '127.0.0.1')
+            self.assertEqual(inlets[-1]['users'][0]['username'], item['client_user'])
+            a, b = cfg['outbounds']
+            self.assertEqual((a['server'], a['server_port'], a['password']), ('192.0.2.1', 1080, 'only-upstream'))
+            self.assertEqual((b['server'], b['server_port']), ('127.0.0.1', 20002))
+            rules = cfg['route']['rules']
+            self.assertEqual(rules[1]['inbound'], [x['tag'] for x in inlets])
+            self.assertEqual([r['outbound'] for r in rules[1:-1]], [a['tag'], b['tag']])
+            self.assertEqual(rules[-1], {'action': 'reject'})
+        service = self.manager
+        service.apply({20001: self.row}, notes={20001: '测试'}, private_notes={20001: True})
+        before = service.pointers()
+        with patch.object(m, 'socks_auth', side_effect=m.Error('auth')):
+            with self.assertRaisesRegex(m.Error, 'auth'):
+                service.apply({20001: row})
+        self.backend.retire_local_units.assert_not_called()
+        self.assertEqual(before, service.pointers())
+        self.backend.reset_mock()
+        service.verify.side_effect = m.Error('offline')
+        with self.assertRaisesRegex(m.Error, '回滚'):
+            web_admin.save_node(service, {'mode': 'lite'}, service.row(20001))
+        self.assertEqual(before, service.pointers())
+        self.backend.retire_local_units.assert_called_once_with([20001])
+        service.verify.side_effect = None
+        web_admin.save_node(service, {'mode': 'lite'}, service.row(20001))
+        self.assertTrue(service.current_pointer(20001)['private_note'])
+        self.assertEqual(service.row(20001)['previous_mode'], 'shared')
+        original = service.pointers()
+        web_admin.save_node(service, {'mode': 'lite'}, service.row(20001))
+        self.assertEqual(original, service.pointers())
+        web_admin.save_node(service, {'mode': 'independent'}, service.row(20001))
+        self.assertNotIn('lite', service.row(20001))
+        self.assertNotIn('previous_mode', service.row(20001))
+
+    def test_lite_activity_no_history_or_false_idle(self):
+        row = group.switch(dict(self.row, resolved_ip='192.0.2.1'), 'lite')
+        rows = [row, dict(row, port=20002), dict(row, port=20003, upstream_port=9988),
+                dict(row, port=20004, enabled=False)]
+        pid = Mock(returncode=0, stdout='MainPID=123')
+        ss = Mock(returncode=0, stdout='0 0 127.0.0.1:40000 [::ffff:192.0.2.1]:9988 users:((pid=123,fd=3))\n'
+                  '0 0 127.0.0.1:40001 192.0.2.1:9988 users:((pid=1234,fd=4))')
+        with patch.object(m.subprocess, 'run', side_effect=[pid, ss]) as run, patch.object(web_activity, 'last_forwarded') as log:
+            result = web_activity.snapshot(rows, self.manager.log)
+            self.assertEqual(run.call_count, 2)
+            log.assert_not_called()
+            self.assertEqual(result[20003]['connections'], 1)
+            for port in (20001, 20002, 20004):
+                self.assertIsNone(result[port]['connections'])
+        with patch.object(m.subprocess, 'run', side_effect=OSError):
+            self.assertIsNone(web_activity.snapshot(rows, self.manager.log)[20003]['connections'])
 
     def test_delayed_cutover_noop_and_bad_exit(self):
         service = self.manager
@@ -124,6 +192,26 @@ class Maintenance(unittest.TestCase):
         (service.root / 'pending.json').touch()
         with self.assertRaises(m.Error):
             m.old_history(service, time.time() + 31 * 86400)
+
+    def test_show_ten_lite_nodes_in_three_commands(self):
+        import contextlib
+        import io
+        rows = [dict(group.switch(self.row, 'lite'), port=20000+i,
+                     access=dict(self.row['access'], port=30000+i)) for i in range(1, 11)]
+        service = Mock(backend=m.Systemd())
+        service.rows.return_value = rows
+        output = io.StringIO()
+        def snapshot(args, **kwargs):
+            if args[0] == 'systemctl':
+                return Mock(returncode=0, stdout='ActiveState=active\nMainPID=812\n')
+            ports = [('127.0.0.1', row['port']) for row in rows] if '-lntp' in args else []
+            ports.extend(('*', row['access']['port']) for row in rows)
+            return Mock(returncode=0, stdout=''.join(
+                f'LISTEN 0 10 {addr}:{p} *:* users:(("sing-box",pid=812,fd=10))\n' for addr, p in ports))
+        with patch.object(m.subprocess, 'run', side_effect=snapshot) as run, contextlib.redirect_stdout(output):
+            m.show_rows(service)
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(output.getvalue().count('监听 是'), 20)
 
     def test_check_ten_shared_listeners_in_three_commands(self):
         ports = [(p, False) for p in range(30001, 30011)]
