@@ -406,6 +406,8 @@ sys.path.insert(0, sys.argv[1])
 from manager import Manager, check_config
 m = Manager()
 for row in m.rows():
+    if row.get('lite'):
+        continue
     for kind in ('service', 'relay', 'access'):
         path = m.log / (kind + '-' + str(row['port']) + '.log')
         path.touch(mode=0o600, exist_ok=True)

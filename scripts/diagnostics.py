@@ -128,7 +128,12 @@ def run(manager, rows, error_type=None):
     if not row.get('enabled', True):
         print('此条目已禁用，暂不探测出口；启用后再诊断。')
         return
-    print('内部服务：' + ('运行中' if manager.backend.active(row['port']) else '未运行'))
+    if row.get('lite'):
+        from shared_access import UNIT
+        active = manager.backend.call('is-active', '--quiet', UNIT, required=False)
+        print('极简共享入口：' + ('运行中' if active else '未运行') + '，本机端口由 sing-box 接管。')
+    else:
+        print('内部服务：' + ('运行中' if manager.backend.active(row['port']) else '未运行'))
     print('正在检测 VPS → 内部中转 → 上游 SOCKS5 → 出口查询网站...')
     try:
         _, duration = manager.verify(row)

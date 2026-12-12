@@ -24,7 +24,7 @@ def read_key(fd):
 
     byte = os.read(fd, 1)
     if byte != b'\x1b':
-        return {b'': 'exit', b'\x04': 'exit', b' ': 'space', b'\r': 'enter', b'\n': 'enter'}.get(byte, '')
+        return {b'': 'exit', b'\x04': 'exit', b' ': 'space', b'a': 'all', b'A': 'all', b'\r': 'enter', b'\n': 'enter'}.get(byte, '')
     sequence = bytearray(byte)
     while len(sequence) < 16 and select([fd], [], [], 0.08)[0]:
         character = os.read(fd, 1)
@@ -87,13 +87,18 @@ def review(fd, rows):
             cursor = min(max(0, cursor + (1 if key == 'down' else -1)), len(rows) - 1)
 
 
-def choose(rows):
+def choose(rows, *, layout=False):
     import termios
     import tty
 
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
     labels = [row_label(row) for row in rows]
+    heading, hint = '勾选要删除的中转', '↑↓ 移动 · 空格勾选 · 回车核对 · Esc 退出'
+    if layout:
+        from shared_access import MODES, topology
+        labels = [MODES[topology(row)] + '  ' + row_label(row) for row in rows]
+        heading, hint = '切换运行方式', '↑↓ 移动 · 空格勾选 · A 全选/清空 · 回车选模式 · Esc 退出'
     checked = set()
     cursor = 0
     try:
@@ -102,17 +107,21 @@ def choose(rows):
         while True:
             entries = [('[x] ' if index in checked else '[ ] ') + label
                        for index, label in enumerate(labels)]
-            draw(f'勾选要删除的中转 · 已选 {len(checked)} 条 · {cursor + 1}/{len(rows)}',
-                 '↑↓ 移动 · 空格勾选 · 回车核对 · Esc 退出', entries, cursor, [])
+            draw(f'{heading} · 已选 {len(checked)} 条 · {cursor + 1}/{len(rows)}',
+                 hint, entries, cursor, ['切换可能短暂中断共享组连接。'] if layout else [])
             key = read_key(fd)
             if key in ('exit', 'escape'):
                 return []
             if key in ('up', 'down'):
                 cursor = min(max(0, cursor + (1 if key == 'down' else -1)), len(rows) - 1)
+            if layout and key == 'all':
+                checked = set() if len(checked) == len(rows) else set(range(len(rows)))
             if key == 'space':
                 checked.symmetric_difference_update([cursor])
             if key == 'enter' and checked:
                 selected = [rows[index] for index in sorted(checked)]
+                if layout:
+                    return [row['port'] for row in selected]
                 confirmed = review(fd, selected)
                 if confirmed is None:
                     return []

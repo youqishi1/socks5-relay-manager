@@ -140,7 +140,19 @@ def render(row, directory):
         'route': {'rules': [{'network': 'udp', 'action': 'reject'}], 'final': 'fixed-upstream'}
     }
     from entrance_profiles import render_profile
-    return json.dumps(render_profile(config, front), ensure_ascii=False, indent=2) + '\n'
+    config = render_profile(config, front)
+    if row.get('lite'):
+        # Retain the authenticated local endpoint for diagnostics and existing
+        # clients. Encrypted traffic goes straight to its own SOCKS outbound.
+        if not row.get('shared') or not row.get('resolved_ip'):
+            raise AccessError('极简节点缺少共享设置或上游地址。')
+        config['inbounds'].append({
+            'type': 'socks', 'tag': 'local', 'listen': '127.0.0.1', 'listen_port': row['port'],
+            'users': [{'username': row['client_user'], 'password': row['client_password']}],
+        })
+        config['outbounds'][0].update(server=row['resolved_ip'], server_port=row['upstream_port'],
+                                      version='5', username=row['upstream_user'], password=row['upstream_password'])
+    return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
 
 
 def v2rayn_link(front, address, label):

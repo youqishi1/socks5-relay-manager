@@ -7,6 +7,37 @@ UNIT = 'socks-access-shared.service'
 CONFIG = 'shared-access.json'
 
 
+MODES = {'shared': '共享', 'independent': '独立', 'lite': '极简'}
+
+
+def topology(row):
+    if row.get('lite'):
+        return 'lite'
+    return 'shared' if row.get('shared') else 'independent'
+
+
+def switch(row, mode):
+    """Change only the service layout. Keep the pre-lite choice per node."""
+    if mode == 'revert':
+        if not row.get('lite'):
+            return row
+        mode = row.get('previous_mode', 'shared')
+    if mode not in MODES or not row.get('access'):
+        raise AccessError('仅加密节点可以切换运行方式。')
+    changed = row.copy()
+    if mode == 'lite':
+        if not row.get('lite'):
+            changed.update(lite=True, previous_mode=topology(row))
+    else:
+        changed.pop('lite', None)
+        changed.pop('previous_mode', None)
+    if mode == 'independent':
+        changed.pop('shared', None)
+    else:
+        changed['shared'] = True
+    return changed
+
+
 def unit_for(row):
     return UNIT if row.get('shared') else f"socks-access@{row['port']}.service"
 

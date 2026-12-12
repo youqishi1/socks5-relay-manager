@@ -323,7 +323,7 @@ try:
     other = manager.row(other_port)
     assert other['shared'] is True
     assert manager.row(other_port, with_note=True)['note'] == '共享测试'
-    assert '请输入 1、2 或 0' in display.getvalue() and '运行方式：共享' in display.getvalue()
+    assert '请输入 1、2、3 或 0' in display.getvalue() and '运行方式：共享' in display.getvalue()
     assert '此节点已启用加密入口' in display.getvalue()
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == independent_pid
     assert manager.backend.owns_listener(other['access']['port'], unit=UNIT, both=True)
@@ -352,6 +352,75 @@ try:
     check_shared()
     print('PASS: repeated installation preserves shared listeners and both working exits', flush=True)
 
+    from shared_access import switch
+    import statistics
+
+    def sample_group():
+        # Sum proportional resident memory of the forwarding processes only,
+        # with the same ports, credentials and local HTTP target in both modes.
+        times = []
+        for _ in range(4):
+            for p, expected in zip(ports, ('127.0.0.2', '127.0.0.3')):
+                ip, elapsed = manager.verify(manager.row(p))
+                assert ip == expected
+                times.append(elapsed)
+        pss = 0
+        processes = 0
+        for name in [UNIT] + [manager.backend.unit(p) for p in ports]:
+            prop = subprocess.check_output(['systemctl', 'show', name, '-p', 'MainPID'], text=True)
+            pid = int(prop.partition('=')[2])
+            if not pid:
+                continue
+            processes += 1
+            directory = Path('/proc') / str(pid)
+            path = directory / 'smaps_rollup'
+            if not path.exists():
+                path = directory / 'smaps'
+            with path.open() as stream:
+                pss += sum(int(line.split()[1]) for line in stream if line.startswith('Pss:'))
+        return processes, pss, statistics.median(times)
+
+    baseline = sample_group()
+    with patch('builtins.input', side_effect=['all', '3']):
+        m.configure_topology(manager)
+    check_shared()
+    lite_usage = sample_group()
+    print(f'LITE METRICS (processes, PSS KiB, median local query ms): shared={baseline}, lite={lite_usage}', flush=True)
+    assert baseline[0] == 3 and lite_usage[0] == 1
+    assert access.configs(manager.rows(), '203.0.113.1') == saved_links
+    for port in ports:
+        assert manager.row(port)['lite']
+        assert not manager.backend.active(port)
+        assert not manager.backend.call('is-enabled', '--quiet', manager.backend.unit(port), required=False)
+        assert manager.backend.owns_listener(port, unit=UNIT)
+        assert not (manager.revision(port, manager.current_pointer(port)) / '3proxy.cfg').exists()
+    assert manager.row(other_port, with_note=True)['note'] == '共享测试'
+    with manager.lock():
+        manager.restart_installed()
+        original = manager.pointers()
+        try:
+            with patch.object(manager, 'verify', side_effect=m.Error('synthetic post-switch failure')):
+                manager.apply({other_port: switch(manager.row(other_port), 'shared')})
+        except m.Error as exc:
+            assert '已自动回滚' in str(exc)
+        else:
+            raise AssertionError('failed switch did not rollback')
+        assert manager.pointers() == original
+    check_shared()
+    with manager.lock():
+        manager.apply({other_port: dict(manager.row(other_port), enabled=False)})
+        assert not m.listening(other_port)
+        assert not manager.backend.active(other_port)
+        manager.apply({other_port: dict(manager.row(other_port), enabled=True)})
+        manager.apply({other_port: switch(manager.row(other_port), 'revert')})
+    assert manager.backend.active(other_port) and not manager.backend.active(dual['port'])
+    check_shared()
+    with patch('builtins.input', side_effect=['all', '4']):
+        m.configure_topology(manager)
+    assert all(manager.backend.active(port) for port in ports)
+    assert access.configs(manager.rows(), '203.0.113.1') == saved_links
+    check_shared()
+    print('PASS: lite SS/TUIC fixed routes, process count, mixed mode, pause, rollback and revert', flush=True)
     group_pid = subprocess.check_output(['systemctl', 'show', UNIT, '--property=MainPID'])
     with manager.lock():
         bad = dict(manager.row(other['port']), upstream_password='incorrect')

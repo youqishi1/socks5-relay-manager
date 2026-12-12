@@ -116,8 +116,12 @@ def normalize_note(value):
 def validate(row):
     fields = {'port', 'upstream_host', 'upstream_port', 'upstream_user', 'upstream_password',
               'client_user', 'client_password', 'sources', 'bind', 'enabled'}
-    if not isinstance(row, dict) or set(row) - fields - {'resolved_ip', 'access', 'shared'} or fields - set(row):
+    if not isinstance(row, dict) or set(row) - fields - {'resolved_ip', 'access', 'shared', 'lite', 'previous_mode'} or fields - set(row):
         raise Error('配置字段不完整或含有未知字段。')
+    if 'lite' in row or 'previous_mode' in row:
+        if (row.get('lite') is not True or row.get('shared') is not True
+                or row.get('previous_mode') not in ('shared', 'independent')):
+            raise Error('极简模式必须使用共享入口，且保留有效的还原方式。')
     if 'shared' in row and (row['shared'] is not True or not row.get('access')):
         raise Error('只有加密入口可加入共享组。')
     for key, low, high in [('port', FIRST, LAST), ('upstream_port', 1, 65535)]:
@@ -329,7 +333,7 @@ class Systemd:
         if has_access_unit:
             if not self.call('stop', access_unit, required=False) and self.call('is-active', '--quiet', access_unit, required=False):
                 raise Error('无法停止此端口原来的独立入口。')
-        if row and row['enabled']:
+        if row and row['enabled'] and not row.get('lite'):
             self.call('enable', self.unit(port))
             self.start(self.unit(port), 'restart')
             deadline = time.monotonic() + 7
@@ -355,6 +359,13 @@ class Systemd:
             self.call('disable', self.unit(port), required=False)
             if has_access_unit:
                 self.call('disable', access_unit, required=False)
+
+    def retire_local_units(self, ports):
+        # Stop and disable the old per-port services together, once per switch.
+        units = [name for port in ports for name in (self.unit(port), f'socks-access@{port}.service')]
+        if units:
+            self.call('stop', *units)
+            self.call('disable', *units)
 
     def refresh_certificate(self, port, row):
         if not row['enabled'] or row.get('shared'):
@@ -399,10 +410,12 @@ class Systemd:
             return False
         owner = re.compile(r'pid=' + pid + r'[,)]')
         for proto in ('t', 'u'):
-            required = {port for port, udp_only in ports if proto == 'u' or not udp_only}
+            # 2xxxx are loopback TCP-only SOCKS listeners, 3xxxx are public.
+            required = {port for port, udp_only in ports
+                        if (proto == 'u' and port >= 30001) or (proto == 't' and not udp_only)}
             if not required:
                 continue
-            result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :30001 and sport <= :39999 )'],
+            result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :20001 and sport <= :39999 )'],
                                     capture_output=True, text=True, timeout=5)
             if result.returncode:
                 return False
@@ -410,7 +423,7 @@ class Systemd:
                 fields = line.split(None, 5)
                 if len(fields) == 6 and owner.search(fields[5]):
                     number = fields[3].rsplit(':', 1)[-1]
-                    if number.isdecimal():
+                    if number.isdecimal() and (int(number) >= 30001 or fields[3] == '127.0.0.1:' + number):
                         required.discard(int(number))
             if required:
                 return False
@@ -707,6 +720,7 @@ class Manager:
             if result.returncode:
                 raise Error('共享入口配置验证失败。')
         ports = [(row['access']['port'], profile(row['access']) != 'compat') for row, _ in entries]
+        ports.extend((row['port'], False) for row, _ in entries if row.get('lite'))
         return config, ports
 
     def start_shared(self, prepared):
@@ -724,8 +738,15 @@ class Manager:
         shared = self.prepare_shared(pointers)
         if shared[1]:
             self.backend.stop_shared()
+        lite = []
         for port, pointer in pointers.items():
-            self.backend.apply(int(port), self.row(port, pointer))
+            row = self.row(port, pointer)
+            if row.get('lite'):
+                lite.append(int(port))
+            else:
+                self.backend.apply(int(port), row)
+        if lite:
+            self.backend.retire_local_units(lite)
         if shared[1]:
             self.start_shared(shared)
 
@@ -737,6 +758,9 @@ class Manager:
         self.backup('delete' if all(v is None for v in changes.values()) else 'auto', pointers=old)
         prepared = {}
         metadata_only = set()
+        retire = []
+        release_loopback = False
+        verify_after_start = []
         for port, row in changes.items():
             previous = self.row(port, old[str(port)]) if str(port) in old else None
             if row is not None and previous == row and port in notes:
@@ -754,13 +778,25 @@ class Manager:
                 prepared[str(port)] = None
                 continue
             row = copy.deepcopy(validate(row))
+            if row.get('lite'):
+                if not previous or not previous.get('lite'):
+                    retire.append(port)
+            elif row['enabled'] and previous and previous.get('lite') and previous['enabled']:
+                # The shared core must release its local SOCKS port before 3proxy starts.
+                release_loopback = True
             if row['enabled']:
                 if certificate_only:
                     if not previous or dict(row, access=previous.get('access')) != previous or 'resolved_ip' not in previous:
                         raise Error('证书更新不能同时更改中转线路。')
                 else:
                     row['resolved_ip'] = resolve(row['upstream_host'])
-                check_config(row, self.binary)
+                if not row.get('lite'):
+                    check_config(row, self.binary)
+                elif verify:
+                    if not previous or any(previous.get(k) != row[k] for k in
+                            ('resolved_ip', 'upstream_port', 'upstream_user', 'upstream_password')):
+                        socks_auth(row['resolved_ip'], row['upstream_port'], row['upstream_user'], row['upstream_password'])
+                    verify_after_start.append(row)
             pointer = {'revision': uuid.uuid4().hex}
             note = notes.get(port, old.get(str(port), {}).get('note'))
             if note:
@@ -770,11 +806,13 @@ class Manager:
             directory = self.revision(port, pointer)
             write_json(directory / 'relay.json', row)
             if row['enabled']:
-                atomic(directory / '3proxy.cfg', render(row, self.log))
+                if not row.get('lite'):
+                    atomic(directory / '3proxy.cfg', render(row, self.log))
                 if row.get('access'):
                     from access import render as render_access
                     atomic(directory / 'certificate.pem', row['access']['certificate'])
                     atomic(directory / 'private-key.pem', row['access']['private_key'])
+                if row.get('access') and not row.get('lite'):
                     atomic(directory / 'access.json', render_access(row, directory))
                     try:
                         result = subprocess.run([str(self.access_binary), 'check', '-c', str(directory / 'access.json')], capture_output=True, timeout=15)
@@ -782,7 +820,7 @@ class Manager:
                         raise Error('双模式核心未安装或配置验证超时。') from None
                     if result.returncode:
                         raise Error('双模式入口配置检查失败；原中转未变。')
-                for kind in ('relay', 'service', 'access'):
+                for kind in (() if row.get('lite') else ('relay', 'service', 'access')):
                     log = self.log / (kind + '-' + str(port) + '.log')
                     log.touch(mode=0o600, exist_ok=True)
                     os.chmod(log, 0o600)
@@ -806,7 +844,7 @@ class Manager:
         shared = self.prepare_shared(future) if shared_changed else None
         # A new independent listener may need a port currently held by the
         # shared process. Otherwise keep serving the group during verification.
-        stop_early = shared_changed and not certificate_only and any(
+        stop_early = release_loopback or shared_changed and not certificate_only and any(
             row and row['enabled'] and row.get('access') and not row.get('shared')
             for row in changes.values())
         pending = {'old': old, 'ports': list(prepared), 'shared_changed': stop_early,
@@ -815,12 +853,16 @@ class Manager:
         try:
             if stop_early:
                 self.backend.stop_shared()
+            if retire:
+                self.backend.retire_local_units(retire)
             for port, pointer in prepared.items():
                 self.set_pointer(int(port), pointer)
             for port, pointer in prepared.items():
                 if port in metadata_only:
                     continue
                 row = self.row(port, pointer) if pointer else None
+                if row and row.get('lite'):
+                    continue
                 if row and port not in old:
                     log = self.log / f'relay-{port}.log'
                     if log.is_file() and log.stat().st_size:
@@ -840,6 +882,9 @@ class Manager:
                     write_json(self.root / 'pending.json', pending)
                     self.backend.stop_shared()
                 self.start_shared(shared)
+            for row in verify_after_start:
+                ip, _ = self.verify(row)
+                self.cache_verified(row, prepared[str(row['port'])], ip)
             (self.root / 'pending.json').unlink()
         except Exception as exc:
             try:
@@ -904,8 +949,8 @@ class Manager:
 
     def run(self, port):
         row = self.row(port)
-        if not row['enabled']:
-            raise Error('此端口未启用。')
+        if not row['enabled'] or row.get('lite'):
+            raise Error('此端口未启用独立的 3proxy 服务。')
         directory = self.revision(port, read_json(self.pointer_path(port)))
         config = directory / '3proxy.cfg'
         if config.read_text(encoding='utf-8') != render(row, self.log):
@@ -1001,8 +1046,9 @@ def upstream_row(manager, line, previous=None):
         row['resolved_ip'] = old['resolved_ip']
     if old.get('access'):
         row['access'] = copy.deepcopy(old['access'])
-    if old.get('shared'):
-        row['shared'] = True
+    for key in ('shared', 'lite', 'previous_mode'):
+        if key in old:
+            row[key] = old[key]
     validate(row)
     return row
 
@@ -1043,8 +1089,9 @@ def new_row(manager, previous=None, local_tuic=False):
     row['enabled'] = True
     if old.get('access'):
         row['access'] = copy.deepcopy(old['access'])
-    if old.get('shared'):
-        row['shared'] = True
+    for key in ('shared', 'lite', 'previous_mode'):
+        if key in old:
+            row[key] = old[key]
     validate(row)
     if '*' in row['sources']:
         print('警告：SOCKS5 本身不加密，公网传输会暴露账号密码和流量。建议通过 WireGuard 访问，并限制来源 IP。')
@@ -1175,6 +1222,7 @@ def add_access(manager, row, shared):
 
 
 def enable_dual(manager, row=None):
+    from shared_access import switch
     if not manager.access_binary.is_file():
         raise Error('双模式核心尚未安装，请先运行新版一键安装命令。')
     if row and row.get('access') and row['enabled']:
@@ -1197,6 +1245,8 @@ def enable_dual(manager, row=None):
     row['enabled'] = True
     if mode is not None:
         add_access(manager, row, mode == '1')
+        if mode == '3':
+            row = switch(row, 'lite')
     elif row.get('shared'):
         print('重新启用会重启共享入口，组内连接可能短暂断开。')
     manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
@@ -1207,6 +1257,7 @@ def enable_dual(manager, row=None):
 def show_connection(row, manager=None, locations=None):
     if row.get('access'):
         from access import configs, METHOD
+        from shared_access import MODES, topology
         address = public_address(manager) if manager else vps_address({'bind': '0.0.0.0'})
         if not address:
             raise Error('尚未识别 VPS 公网地址，请设置后重新查看。')
@@ -1214,7 +1265,7 @@ def show_connection(row, manager=None, locations=None):
         from entrance_profiles import PROFILES, profile
         print('\n加密入口：' + address + ':' + str(front['port']) + '（' + PROFILES[profile(front)] + '）')
         print('内部中转编号：' + str(row['port']) + '；状态：' + ('启用' if row['enabled'] else '停用')
-              + '；运行方式：' + ('共享' if row.get('shared') else '独立'))
+              + '；运行方式：' + MODES[topology(row)])
         print('本机账号：' + row['client_user'] + '；本机密码：' + row['client_password'])
         if profile(front) == 'compat':
             print('SS 方法：' + METHOD + '\nSS 密钥：' + front['ss_password'])
@@ -1314,21 +1365,24 @@ def select_row(manager):
 
 def show_rows(manager):
     for i, row in enumerate(manager.rows(with_note=True), 1):
+        if row.get('access'):
+            from shared_access import MODES, topology, unit_for
         note = ' | 备注 ' + row['note'] if row.get('note') else ''
+        active = (manager.backend.call('is-active', '--quiet', unit_for(row), required=False)
+                  if row.get('lite') else manager.backend.active(row['port']))
         print(str(i) + '. 端口 ' + str(row['port']) + ' | 上游 ' + row['upstream_host'] + ':' + str(row['upstream_port'])
               + ' | 客户端 ' + row['client_user'] + ' | ' + ('启用' if row['enabled'] else '停用')
-              + ' | 服务 ' + ('运行中' if manager.backend.active(row['port']) else '未运行')
-              + ' | 监听 ' + ('是' if listening(row['port'], row['bind']) else '否') + note)
+              + ' | 服务 ' + ('运行中' if active and row['enabled'] else '未运行')
+              + ' | 监听 ' + ('是' if row['enabled'] and listening(row['port'], row['bind']) else '否') + note)
         if row.get('access'):
             from entrance_profiles import PROFILES, profile
-            from shared_access import unit_for
             front = row['access']['port']
             unit = unit_for(row)
             active = row['enabled'] and manager.backend.call('is-active', '--quiet', unit, required=False)
             chosen = profile(row['access'])
             owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=chosen != 'compat')
-            topology = '共享' if row.get('shared') else '独立'
-            print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + topology + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if chosen == 'compat' else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
+            layout = MODES[topology(row)]
+            print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + layout + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if chosen == 'compat' else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
             print('   TUIC 证书：' + ('公共 CA | 域名 ' + row['access']['server_name'] if row['access'].get('certificate_trust') == 'system' else '自签 | MiSub 分发请配置菜单 22'))
         else:
             print('   允许来源：' + ','.join(row['sources']) + ' | 绑定地址：' + row['bind'])
@@ -1347,43 +1401,57 @@ def test_row(manager, row):
         print('端口 ' + str(row['port']) + ' | 连接失败 | ' + str(exc))
 
 
-def choose_topology(default=None):
-    print('1. 共享 sing-box（节省内存）\n2. 独立 sing-box（可单独重启）\n0. 返回')
+def choose_topology(default=None, revert=False):
+    print('1. 共享 sing-box（保留 3proxy）\n2. 独立 sing-box（可单独重启）\n3. 极简（共用 sing-box，直连各自的上游）')
+    if revert:
+        print('4. 还原极简节点原先的模式')
+    print('0. 返回')
     while True:
         mode = ask('选择运行方式' + ('（回车选共享）' if default == '1' else ''), default)
-        if mode in ('0', '1', '2'):
+        if mode in ('0', '1', '2', '3') or (revert and mode == '4'):
             return mode
-        print('请输入 1、2 或 0。')
+        print('请输入 1、2、3、4 或 0。' if revert else '请输入 1、2、3 或 0。')
 
 
 def configure_topology(manager):
-    rows = {str(row['port']): row for row in manager.rows() if row.get('access')}
+    from relay_picker import available, choose
+    from shared_access import MODES, switch, topology
+    with manager.lock(read_only=True):
+        pointers = manager.pointers()
+        rows = {p: manager.row(p, pointers[p], with_note=True) for p in sorted(pointers, key=int)}
+        rows = {p: row for p, row in rows.items() if row.get('access')}
     if not rows:
         raise Error('暂无可调整的加密入口。')
-    for port, row in rows.items():
-        print(port + ' | ' + ('共享' if row.get('shared') else '独立'))
-    selection = ask('输入中转编号（如 20001,20002），输入 all 选择全部，0 返回')
-    if selection == '0':
+    if available():
+        ports = choose(list(rows.values()), layout=True)
+    else:
+        for port, row in rows.items():
+            print(port + ' | ' + MODES[topology(row)])
+        selection = ask('输入中转编号（如 20001,20002），输入 all 选择全部，0 返回')
+        if selection == '0':
+            return
+        ports = list(map(int, rows)) if selection.lower() == 'all' else selected_ports(selection, rows)
+    if not ports:
         return
-    ports = rows if selection.lower() == 'all' else dict.fromkeys(re.split(r'\s*[,，]\s*', selection))
-    if ports.keys() - rows.keys():
-        raise Error('包含不存在或未配置加密入口的编号。')
-    mode = choose_topology()
+    mode = choose_topology(revert=any(rows[str(p)].get('lite') for p in ports))
     if mode == '0':
         return
-    changes = {}
-    for port in ports:
-        row = rows[port].copy()
-        if mode == '1' and not row.get('shared'):
-            row['shared'] = True
-            changes[row['port']] = row
-        elif mode == '2' and row.pop('shared', False):
-            changes[row['port']] = row
-    if not changes:
-        print('所选入口已使用该模式。')
-        return
-    print('切换期间，所选入口及共享组中的现有连接可能短暂断开。')
-    manager.apply(changes, verify=False)
+    target = {'1': 'shared', '2': 'independent', '3': 'lite', '4': 'revert'}[mode]
+    with manager.lock():
+        current = manager.pointers()
+        if any(current.get(str(p)) != pointers[str(p)] for p in ports):
+            raise Error('所选中转已变化，请重新选择。')
+        changes = {}
+        for port in ports:
+            row = manager.row(port, current[str(port)])
+            updated = switch(row, target)
+            if updated != row:
+                changes[port] = updated
+        if not changes:
+            print('所选入口无需调整。')
+            return
+        print('正在切换，所选入口及共享组的连接可能短暂断开。')
+        manager.apply(changes, verify=target == 'lite')
     print('已切换 ' + str(len(changes)) + ' 个入口。原有链接可继续使用，无需重新导入。')
 
 
@@ -1536,17 +1604,22 @@ def uninstall(manager):
 
 
 def menu(manager):
-    print('推荐：选 1，选择共享或独立，再粘贴整条 SOCKS5。选 16 查看连接信息，选 18 导出客户端文件。')
+    print('推荐：选 1，选择极简、共享或独立，再粘贴整条 SOCKS5。选 16 查看连接信息，选 18 导出客户端文件。')
     while True:
         try:
             with manager.lock():
                 rows = manager.rows()
             enabled = [r for r in rows if r['enabled']]
-            running = sum(manager.backend.active(r['port']) for r in enabled)
+            lite_count = sum(1 for r in enabled if r.get('lite'))
+            running = sum(manager.backend.active(r['port']) for r in enabled if not r.get('lite'))
+            if lite_count:
+                from shared_access import UNIT
+                if manager.backend.call('is-active', '--quiet', UNIT, required=False):
+                    running += lite_count
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加加密 TCP + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用加密 TCP + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 调整公网入口（关闭 SS / TUIC / Hysteria 2）\n26. 按端口选择共享或独立 sing-box\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
+            print('1. 一键添加加密 TCP + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用加密 TCP + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 调整公网入口（关闭 SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
@@ -1583,6 +1656,9 @@ def menu(manager):
             if option in ('28', '29'):
                 from domain_web import configure, open_dashboard
                 (open_dashboard if option == '28' else configure)(manager)
+                continue
+            if option == '26':
+                configure_topology(manager)
                 continue
             if option in ('30', '31'):
                 maintenance(manager, option)
@@ -1666,6 +1742,10 @@ def menu(manager):
                 elif option == '9':
                     from collections import deque
                     row = select_row(manager)
+                    if row.get('lite'):
+                        print('极简模式没有单节点 3proxy 日志。网页可查看当前连接，菜单 24 可检测入口。')
+                        print('共享入口日志（root 可读）：' + str(manager.log / 'access-shared.log'))
+                        continue
                     if row.get('shared'):
                         print('共享入口日志（root 可读）：' + str(manager.log / 'access-shared.log'))
                     for path in (manager.log / (kind + '-' + str(row['port']) + '.log') for kind in ('relay', 'service', 'access')):
@@ -1691,8 +1771,6 @@ def menu(manager):
                     if confirm('恢复会替换当前中转配置，确认？'):
                         manager.restore(backups[index - 1])
                         print('恢复完成，已验证发生配置变化的启用端口。')
-                elif option == '26':
-                    configure_topology(manager)
                 else:
                     print('无效选项，请输入 0–31。')
         except Error as exc:
@@ -1748,8 +1826,9 @@ def main():
     elif args == ['check']:
         with manager.lock():
             for row in manager.rows():
-                if row['enabled']:
+                if row['enabled'] and not row.get('lite'):
                     check_config(row, manager.binary)
+            manager.prepare_shared(manager.pointers())
     elif args == ['restart-installed']:
         with manager.lock():
             manager.restart_installed()
