@@ -49,6 +49,8 @@ def last_forwarded(path, port, limit):
     # A record being written concurrently is not a complete observation.
     records = data.split(b'\n')[:-1]
     for line in reversed(records):
+        if line == b'# relay generation':
+            break
         match = RECORD.fullmatch(line.rstrip(b'\r'))
         if match and int(match[2]) == port and (int(match[3]) or int(match[4])):
             return match[1].decode('ascii')

@@ -119,6 +119,12 @@ def run(manager):
     cert, key = certificates.material_paths(APP, item['domain'])
     context = tls_context(cert, key)
     with DomainServer(manager, activated_socket(item['port']), item, context) as server:
+        # Read the loaded leaf once per worker. An unavailable optional CPython
+        # decoder must not prevent a valid HTTPS listener from starting.
+        try:
+            server.certificate_expiry = ssl.cert_time_to_seconds(ssl._ssl._test_decode_cert(str(cert))['notAfter'])
+        except (AttributeError, OSError, KeyError, ValueError, OverflowError):
+            pass
         while (remaining := IDLE - (time.monotonic() - server.last_used)) > 0:
             server.timeout = remaining
             server.handle_request()

@@ -369,28 +369,36 @@ def apply_material(manager, settings, material):
                 row['access'] = front
                 changes[row['port']] = row
     if changes:
-        manager.apply(changes)
+        # The validated certificate is independent of third-party exit availability.
+        manager.apply(changes, verify=False, certificate_only=True)
     return len(changes)
 
 
-def for_new(manager, front):
+def new_material(manager):
     from manager import read_json, APP
     path = manager.root / SETTING
     if not path.exists():
-        return front
+        return None
     settings = validate_settings(read_json(path))
     certificate, private_key, fingerprint = load_material(APP, settings)
-    return public_front(front, certificate, private_key, settings['domain'], fingerprint)
+    return dict(certificate=certificate, private_key=private_key, fingerprint=fingerprint,
+                server_name=settings['domain'], certificate_trust='system')
+
+
+def for_new(manager, front):
+    material = new_material(manager)
+    return validate(dict(front, **material)) if material else front
 
 
 def install_timer():
-    from manager import atomic, APP, Error
+    from manager import APP, Error
+    from domain_web import replace_unit
     units = Path('/etc/systemd/system')
-    atomic(units / 'socks-relay-cert.service', '[Unit]\nDescription=Renew relay domain certificate\nAfter=network-online.target\nWants=network-online.target\n\n'
+    replace_unit(units / 'socks-relay-cert.service', ('[Unit]\nDescription=Renew relay domain certificate\nAfter=network-online.target\nWants=network-online.target\n\n'
         '[Service]\nType=oneshot\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\nTimeoutStartSec=900\n'
-        f'ExecStart={APP}/python3 {APP}/current/scripts/manager.py renew-cert\n')
-    atomic(units / 'socks-relay-cert.timer', '[Unit]\nDescription=Daily relay domain certificate renewal\n\n'
-        '[Timer]\nOnBootSec=10min\nOnCalendar=*-*-* 00:15:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n')
+        f'ExecStart={APP}/python3 {APP}/current/scripts/manager.py renew-cert\n').encode())
+    replace_unit(units / 'socks-relay-cert.timer', ('[Unit]\nDescription=Daily relay domain certificate renewal\n\n'
+        '[Timer]\nOnBootSec=10min\nOnCalendar=*-*-* 00:15:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n').encode())
     for args in (['daemon-reload'], ['enable', 'socks-relay-cert.timer'], ['start', 'socks-relay-cert.timer']):
         if subprocess.run(['systemctl', *args], capture_output=True).returncode:
             raise Error('证书已配置，但自动续期定时器未启动，请重新运行菜单 22。')
@@ -461,7 +469,7 @@ def configure(manager, cover_domain=None):
         if settings.get('challenge') != DNS01:
             install_timer()
         if any(r['enabled'] and r.get('access') for r in manager.rows()):
-            export_dual(manager)
+            export_dual(manager, cached_only=True)
     except AccessError as exc:
         raise Error(str(exc)) from None
     renewal = ('手动续期：到期前再次运行菜单 22，按提示添加新的 TXT。' if settings.get('challenge') == DNS01
@@ -485,7 +493,7 @@ def renew(manager):
         if settings != previous:
             write_json(path, settings)
         if changed and any(r['enabled'] and r.get('access') for r in manager.rows()):
-            export_dual(manager)
+            export_dual(manager, cached_only=True)
     except AccessError as exc:
         raise Error(str(exc)) from None
     print('证书检查完成；更新入口数：' + str(changed) + '。')

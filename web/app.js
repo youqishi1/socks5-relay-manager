@@ -50,7 +50,11 @@ function updateDeleteSelection() {
   });
   deleteControls.elements.ports.value = selected.join(',');
   document.querySelector('#delete-count').textContent = '已选 ' + selected.length + ' 条';
-  deleteControls.querySelector('button[type=submit]').disabled = selected.length === 0;
+  const actions = new Set(deleteChecks.filter((check) => check.checked).map((check) => check.closest('tr').dataset.toggle));
+  deleteControls.querySelectorAll('button[type=submit]').forEach((button) => {
+    const action = button.getAttribute('formaction').slice(1);
+    button.disabled = !selected.length || (action !== 'delete' && (actions.size !== 1 || !actions.has(action)));
+  });
 }
 
 if (batchDelete) {
@@ -68,6 +72,12 @@ if (batchDelete) {
   document.querySelector('#cancel-selection').addEventListener('click', () => {
     toggleSelection(false);
     batchDelete.focus();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !deleteControls.hidden) {
+      toggleSelection(false);
+      batchDelete.focus();
+    }
   });
   deleteChecks.forEach((check) => check.addEventListener('change', updateDeleteSelection));
 }
@@ -164,6 +174,7 @@ document.querySelectorAll('form[data-note]').forEach((form) => {
       display.textContent = result.note;
       display.hidden = !result.note;
       form.elements.note.value = result.note;
+      form.elements.version.value = result.version;
       updateRowLinks(row, result.links);
       editor.open = false;
       status.textContent = result.note ? '备注已保存。' : '备注已清除。';

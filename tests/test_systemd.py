@@ -352,6 +352,7 @@ try:
     check_shared()
     print('PASS: repeated installation preserves shared listeners and both working exits', flush=True)
 
+    group_pid = subprocess.check_output(['systemctl', 'show', UNIT, '--property=MainPID'])
     with manager.lock():
         bad = dict(manager.row(other['port']), upstream_password='incorrect')
         try:
@@ -361,7 +362,16 @@ try:
         else:
             raise AssertionError('bad shared upstream unexpectedly accepted')
     check_shared()
-    print('PASS: a failed shared node edit restores both listeners and routes', flush=True)
+    assert subprocess.check_output(['systemctl', 'show', UNIT, '--property=MainPID']) == group_pid
+    print('PASS: a failed shared edit keeps the existing shared process running', flush=True)
+    with manager.lock():
+        manager.apply({other_port: dict(manager.row(other_port), enabled=False)})
+        assert not manager.backend.active(other_port)
+        assert manager.backend.owns_listener(dual['access']['port'], unit=UNIT, both=True)
+        manager.apply({other_port: dict(manager.row(other_port), enabled=True)})
+        assert manager.row(other_port, with_note=True)['note'] == '共享测试'
+    check_shared()
+    print('PASS: pause and resume preserve both routes and the note', flush=True)
     switched = subprocess.run(['sb1'], input=f'26\n{dual["port"]}\n2\n0\n',
                               text=True, capture_output=True, check=True)
     assert '已切换 1 个入口' in switched.stdout

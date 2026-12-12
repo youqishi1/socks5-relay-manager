@@ -94,7 +94,12 @@ def free_public_port(rows, preferred):
     raise AccessError('没有同时可用于 TCP 和 UDP 的双模式入口端口。')
 
 
-def generate(rows, inner_port):
+def generate(rows, inner_port, material=None):
+    front = dict(port=free_public_port(rows, inner_port + 10000),
+                 ss_password=base64.b64encode(secrets.token_bytes(32)).decode(),
+                 uuid=str(uuid.uuid4()), tuic_password=secrets.token_urlsafe(32))
+    if material is not None:
+        return validate(dict(front, **material))
     with tempfile.TemporaryDirectory(prefix='socks-relay-cert-') as folder:
         directory = Path(folder)
         directory.chmod(0o700)
@@ -112,9 +117,7 @@ def generate(rows, inner_port):
         if result.returncode:
             raise AccessError('证书生成失败，未创建入口。')
         certificate, private_key = cert.read_text(), key.read_text()
-    return validate(dict(port=free_public_port(rows, inner_port + 10000),
-                         ss_password=base64.b64encode(secrets.token_bytes(32)).decode(),
-                         uuid=str(uuid.uuid4()), tuic_password=secrets.token_urlsafe(32),
+    return validate(dict(front,
                          certificate=certificate, private_key=private_key,
                          fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest()))
 
@@ -173,7 +176,7 @@ def share_links(row, address, locations=None):
         return {}
     allowed = modes(front)
     port = row['port']
-    note = row.get('note', '')
+    note = '' if row.get('private_note') else row.get('note', '')
     public = str(front['port'])
     server = '[' + address + ']' if ':' in address else address
     links = {}
@@ -225,7 +228,7 @@ def configs(rows, address, locations=None):
     for row in rows:
         front = validate(row['access'])
         port, public = row['port'], front['port']
-        tcp_tag, tuic_tag, selector = (label(port, suffix, locations, row.get('note', ''))
+        tcp_tag, tuic_tag, selector = (label(port, suffix, locations, '' if row.get('private_note') else row.get('note', ''))
                                        for suffix in ('TCP', 'TUIC', '模式'))
         groups.append(selector)
         clash['proxies'] += [

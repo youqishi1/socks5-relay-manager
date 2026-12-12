@@ -1,4 +1,6 @@
 """Small server-rendered views. All stored values are HTML-escaped."""
+import hashlib
+import json
 from html import escape
 from pathlib import Path
 
@@ -9,7 +11,12 @@ from exit_location import label
 VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
 
 
+def node_version(pointer):
+    return hashlib.sha256(json.dumps(pointer, sort_keys=True).encode('ascii')).hexdigest()
+
+
 def page(title, body, csrf='', layout=''):
+    version = f'<small class="version">v{VERSION}</small>' if csrf else ''
     logout = (f'<form action="/logout" method="post">{hidden("csrf", csrf)}'
               '<button class="subtle" type="submit">退出后台</button></form>') if csrf else ''
     return f'''<!doctype html>
@@ -17,7 +24,7 @@ def page(title, body, csrf='', layout=''):
 <title>{escape(title)} · SOCKS5 中转管理</title><link rel="stylesheet" href="/style.css?v={VERSION}">
 <link rel="icon" type="image/png" href="/icon.png?v={VERSION}"><script defer src="/app.js?v={VERSION}"></script>
 <header><div class="bar"><a class="brand" href="/"><img src="/icon.png" width="36" height="36" alt="">
-<span>SOCKS5 中转管理</span></a>{logout}</div></header>
+<span>SOCKS5 中转管理</span>{version}</a>{logout}</div></header>
 <main class="{layout}">{body}</main></html>'''
 
 
@@ -83,7 +90,7 @@ def activity_status(value):
     return f'<small class="activity-now">{text(text_status)}</small><small>{text(recent_status)}</small>'
 
 
-def index(rows, locations, csrf, address=None, warning='', checked=(), activity=None, deleted=0):
+def index(rows, locations, csrf, address=None, warning='', checked=(), activity=None, deleted=0, notice='', pending=()):
     entries = []
     has_links = False
     activity_query = '&amp;activity=1' if activity is not None else ''
@@ -91,7 +98,8 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         port = row['port']
         front = row.get('access')
         upstream = text(row['upstream_host']) + ':' + text(row['upstream_port'])
-        status = '已启用' if row['enabled'] else '已停用'
+        status = '已启用' if row['enabled'] else '已暂停'
+        toggle, caption = ('pause', '暂停') if row['enabled'] else ('resume', '恢复')
         entry_port = str(front['port']) if front else '—'
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
@@ -102,22 +110,24 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
                   if row['enabled'] else '')
         note = row.get('note', '')
         idle = observation and observation['connections'] == 0
-        entries.append(f'''<tr data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] else 'no'}" data-idle="{'yes' if idle else 'no'}">
+        entries.append(f'''<tr data-toggle="{toggle}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
 <td data-label="中转"><a class="entry" href="/nodes/{port}">{port}</a>
 <small>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</small>
 <span class="node-note" data-node-note{'' if note else ' hidden'}>{text(note)}</span>
 <details class="note-editor"><summary>改备注</summary>
 <form method="post" action="/nodes/{port}/note" data-note>
-{hidden('csrf', csrf)}
+{hidden('csrf', csrf)}{hidden('version', node_version(row.get('_pointer')))}
 <label class="sr-only" for="note-{port}">中转 {port} 的备注</label>
 <input id="note-{port}" name="note" value="{text(note)}" maxlength="32" placeholder="留空清除备注" autocomplete="off">
 <button class="small secondary" type="submit">保存</button>
+<label class="note-filter private"><input type="checkbox" name="private_note" value="1"{" checked" if row.get("private_note") else ""}>仅后台显示备注</label>
 </form></details><small class="note-status" data-note-status role="status" hidden></small></td>
 <td data-label="入口端口" class="mono">{entry_port}</td>
 <td data-label="当前上游" class="mono">{upstream}</td>
 <td data-label="实测出口"><span data-exit-result>{text(exit_text(row, locations, checked))}</span>{detect}</td>
 <td data-label="模式 / 状态">{topology(row)}<small class="state">{status}</small>{observed}</td>
 <td class="actions" data-label="操作"><div class="buttons row-actions">{copies}{qr_link}<a class="button small secondary" href="/nodes/{port}/edit">修改</a>
+<a class="button small secondary" aria-label="{caption}中转 {port}" href="/{toggle}?ports={port}{activity_query}">{caption}</a>
 <a class="button small danger-secondary" aria-label="删除中转 {port}" href="/delete?ports={port}{activity_query}">删除</a>
 <label class="delete-select" hidden><input type="checkbox" value="{port}" data-delete-node><span>选择</span><span class="sr-only">中转 {port}</span></label>
 </div></td>
@@ -135,13 +145,17 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
 type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">
 <label class="note-filter" hidden><input id="unassigned" type="checkbox">只看未备注</label>{idle_filter}
 </div>''' if rows else '')
-    batch = '<button class="secondary" id="batch-delete" type="button" aria-expanded="false" aria-controls="delete-controls" hidden>批量删除</button>' if rows else ''
+    batch = '<button class="secondary" id="batch-delete" type="button" aria-expanded="false" aria-controls="delete-controls" hidden>批量操作</button>' if rows else ''
     batch_form = (f'''<form class="buttons delete-controls" id="delete-controls" action="/delete" method="get" hidden>
 {hidden("ports", "")}{hidden("activity", "1" if activity is not None else "")}
 <span id="delete-count" role="status">已选 0 条</span>
-<button class="danger-secondary" type="submit" disabled>核对所选节点</button><button type="button" class="subtle" id="cancel-selection">取消选择</button>
+<button class="secondary" type="submit" formaction="/pause" disabled>批量暂停</button>
+<button class="secondary" type="submit" formaction="/resume" disabled>批量恢复</button>
+<button class="danger-secondary" type="submit" formaction="/delete" disabled>批量删除</button><button type="button" class="subtle" id="cancel-selection">取消选择</button>
 </form>''' if rows else '')
     deleted_message = f'<p class="delete-result" role="status">已删除 {deleted} 条中转。</p>' if deleted else ''
+    if notice:
+        deleted_message = f'<p class="delete-result" role="status">{text(notice)}</p>'
     copy_all = '<button class="secondary" type="button" id="copy-list">复制当前列表链接</button>' if has_links else ''
     can_detect = any(row['enabled'] for row in rows)
     detect_all = '<button class="secondary" type="button" id="detect-missing">检测未测出口</button>' if can_detect else ''
@@ -161,7 +175,7 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
 {alert(warning)}{deleted_message}{search}{batch_form}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
 
 
-def delete_confirmation(rows, csrf, version, activity):
+def delete_confirmation(rows, csrf, version, activity, action='/delete'):
     back = '/?activity=1' if activity else '/'
     ports = ','.join(str(row['port']) for row in rows)
     items = ''.join(
@@ -169,14 +183,21 @@ def delete_confirmation(rows, csrf, version, activity):
         f'<small class="mono">{text(row["upstream_host"])}:{row["upstream_port"]} · {topology(row)}</small></li>'
         for row in rows
     )
-    warning = alert('删除会重启共享入口，组内其他连接可能短暂断开。') if any(row.get('shared') for row in rows) else ''
-    title = f'删除 {len(rows)} 条中转'
+    verb, hint = {
+        '/delete': ('删除', '删除后，以下节点的连接和分享链接将失效。'),
+        '/pause': ('暂停', '暂停会断开以下节点的连接。端口、账密和备注会保留，可随时恢复。'),
+        '/resume': ('恢复', '恢复后可继续使用原链接。若有节点验证失败，本次操作将一起回滚。'),
+    }[action]
+    shared = any(row.get('shared') and (row['enabled'] or action == '/resume') for row in rows)
+    warning = alert('操作会重启共享入口，组内其他连接可能短暂断开。') if shared else ''
+    title = f'{verb} {len(rows)} 条中转'
+    style = 'danger' if action == '/delete' else 'primary'
     return page(title, f'''<section class="panel">
-<h1>{title}</h1><p class="muted">删除后，以下节点的连接和分享链接将失效。</p>
+<h1>{title}</h1><p class="muted">{hint}</p>
 <ul class="delete-summary">{items}</ul>{warning}
-<form method="post" action="/delete" class="delete-confirm" data-save="正在删除…">
+<form method="post" action="{action}" class="delete-confirm" data-save="正在{verb}…">
 {hidden("csrf", csrf)}{hidden("ports", ports)}{hidden("version", version)}{hidden("activity", "1" if activity else "")}
-<div class="buttons"><a class="button secondary" href="{back}">取消</a><button class="danger" type="submit">确认删除</button></div>
+<div class="buttons"><a class="button secondary" href="{back}">取消</a><button class="{style}" type="submit">确认{verb}</button></div>
 </form></section>''', csrf, 'form-layout')
 
 
@@ -192,7 +213,8 @@ def edit(row, csrf, error='', *, draft=None):
         note = f'''<label for="note">节点备注（可选）</label>
 <input id="note" name="note" type="text" value="{text(draft.get('note', '')[:32])}" maxlength="32"
  placeholder="例如：小王 · 办公" autocomplete="off" aria-describedby="note-help">
-<p id="note-help" class="muted field-note">可写使用者或用途。备注也会加到分享链接和二维码的节点名中。</p>'''
+<label class="note-filter private"><input type="checkbox" name="private_note" value="1"{" checked" if draft.get("private_note") == "1" else ""}>仅后台显示备注</label>
+<p id="note-help" class="muted field-note">勾选后，新复制的链接、二维码和新导出的配置不会带上备注。</p>'''
     mode = ''
     if not row or row.get('access'):
         options = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{name}</option>'
@@ -201,9 +223,10 @@ def edit(row, csrf, error='', *, draft=None):
 <p class="muted field-note">加入或修改共享组时，组内连接可能短暂断开。</p>'''
     helper = '留空保留当前上游。需替换时，粘贴新 SOCKS5 的完整信息。' if row else '支持 IP:端口:账号:密码 或 socks5:// 链接。'
     target = '/nodes/' + str(port) + '/edit' if row else '/add'
+    version = hidden('version', node_version(row.get('_pointer'))) if row else ''
     back = '/nodes/' + str(port) if row else '/'
     return page(title, f'''<a class="back" href="{back}">← 返回</a><section class="panel">
-<h1>{title}</h1>{alert(error)}<form method="post" action="{target}" data-save="正在验证并保存…">{hidden('csrf', csrf)}
+<h1>{title}</h1>{alert(error)}<form method="post" action="{target}" data-save="正在验证并保存…">{hidden('csrf', csrf)}{version}
 <label for="upstream">完整 SOCKS5</label>
 <input id="upstream" name="upstream" type="password" autocomplete="new-password" maxlength="2048" {"required" if not row else ""} aria-describedby="upstream-help">
 <p id="upstream-help" class="muted field-note">{helper}</p>{note}{mode}
@@ -250,7 +273,7 @@ def detail(row, locations, shares, warning, csrf, checked=()):
 
 def qr(row, locations, csrf):
     port = row['port']
-    name = label(port, 'TUIC', locations, row.get('note', ''))
+    name = label(port, 'TUIC', locations, '' if row.get('private_note') else row.get('note', ''))
     return page('TUIC 二维码', f'''<a class="back" href="/nodes/{port}">← 返回中转详情</a>
 <section class="panel qr"><h1>TUIC 二维码</h1><p class="muted">{text(name)}</p>
 <img class="qr-image" src="/nodes/{port}/qr.png" alt="中转 {port} 的 TUIC 二维码" width="300" height="300">

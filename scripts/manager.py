@@ -356,6 +356,19 @@ class Systemd:
             if has_access_unit:
                 self.call('disable', access_unit, required=False)
 
+    def refresh_certificate(self, port, row):
+        if not row['enabled'] or row.get('shared'):
+            return
+        unit = f'socks-access@{port}.service'
+        self.start(unit, 'restart')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if self.owns_listener(row['access']['port'], unit=unit, both=True,
+                                  udp_only=row['access'].get('profile', 'compat') != 'compat'):
+                return
+            time.sleep(0.1)
+        raise Error('证书更新后独立入口未正常监听。')
+
     def stop_shared(self):
         from shared_access import UNIT
         self.call('stop', UNIT)
@@ -369,13 +382,39 @@ class Systemd:
         self.start(UNIT)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if self.call('is-active', '--quiet', UNIT, required=False) and all(
-                self.owns_listener(port, unit=UNIT, both=True, udp_only=udp_only)
-                for port, udp_only in ports
-            ):
+            if self.shared_ready(UNIT, ports):
                 return
             time.sleep(0.1)
         raise Error('共享入口未正常启动，或有公网端口未开始监听。')
+
+    @staticmethod
+    def shared_ready(unit, ports):
+        # The same process owns the whole group. Take one bounded snapshot per
+        # protocol, still matching the exact PID, port and transport.
+        result = subprocess.run(['systemctl', 'show', unit, '-p', 'MainPID', '-p', 'ActiveState'],
+                                capture_output=True, text=True, timeout=5)
+        props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        pid = props.get('MainPID', '')
+        if result.returncode or props.get('ActiveState') != 'active' or not pid.isdecimal() or pid == '0':
+            return False
+        owner = re.compile(r'pid=' + pid + r'[,)]')
+        for proto in ('t', 'u'):
+            required = {port for port, udp_only in ports if proto == 'u' or not udp_only}
+            if not required:
+                continue
+            result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :30001 and sport <= :39999 )'],
+                                    capture_output=True, text=True, timeout=5)
+            if result.returncode:
+                return False
+            for line in result.stdout.splitlines():
+                fields = line.split(None, 5)
+                if len(fields) == 6 and owner.search(fields[5]):
+                    number = fields[3].rsplit(':', 1)[-1]
+                    if number.isdecimal():
+                        required.discard(int(number))
+            if required:
+                return False
+        return True
 
     def active(self, port):
         return self.call('is-active', '--quiet', self.unit(port), required=False)
@@ -433,6 +472,10 @@ class Manager:
     def pointer_path(self, port):
         return self.root / 'ports' / str(port) / 'active.json'
 
+    def current_pointer(self, port):
+        path = self.pointer_path(port)
+        return read_json(path) if path.is_file() else None
+
     def pointers(self):
         return {str(p.parent.name): read_json(p) for p in (self.root / 'ports').glob('*/active.json')}
 
@@ -442,24 +485,33 @@ class Manager:
             raise Error('配置版本标识无效。')
         return self.root / 'ports' / str(int(port)) / 'revisions' / revision
 
-    def row(self, port, pointer=None, with_note=False):
+    def row(self, port, pointer=None, with_note=False, *, web=False):
         pointer = pointer or read_json(self.pointer_path(port))
         row = validate(read_json(self.revision(port, pointer) / 'relay.json'))
         if row['port'] != int(port):
             raise Error('配置中的端口与服务编号不一致。')
         if with_note and pointer.get('note'):
             row['note'] = pointer['note']
+            if pointer.get('private_note'):
+                row['private_note'] = True
+        if web:
+            row['_pointer'] = pointer
         return row
 
-    def rows(self, with_note=False):
-        return [self.row(p, pointer, with_note=with_note)
+    def rows(self, with_note=False, *, web=False):
+        return [self.row(p, pointer, with_note=with_note, web=web)
                 for p, pointer in sorted(self.pointers().items(), key=lambda x: int(x[0]))]
 
-    def set_note(self, port, value):
+    def set_note(self, port, value, *, private=False):
         note = normalize_note(value)
         pointer = read_json(self.pointer_path(port))
         row = self.row(port, pointer)
-        if note != pointer.get('note', ''):
+        private = bool(private and note)
+        if note != pointer.get('note', '') or private != bool(pointer.get('private_note')):
+            if private:
+                pointer['private_note'] = True
+            else:
+                pointer.pop('private_note', None)
             if note:
                 pointer['note'] = note
             else:
@@ -467,6 +519,8 @@ class Manager:
             self.set_pointer(port, pointer)
         if note:
             row['note'] = note
+            if private:
+                row['private_note'] = True
         return row
 
     def allocate(self):
@@ -491,9 +545,22 @@ class Manager:
         address = '127.0.0.1' if row['bind'] == '0.0.0.0' else row['bind']
         return health(address, row['port'], row['client_user'], row['client_password'], self.ip_url)
 
-    def exit_location(self, row, refresh=False, cached_only=False, cooldown=0):
+    def cache_verified(self, row, pointer, ip):
+        # Never repeat the network probe just to populate the dashboard.
+        path = self.revision(row['port'], pointer) / 'exit-location.json'
+        result = {'ip': ip, 'country': '', 'checked': time.time(), 'country_checked': 0, 'pending_country': True}
+        try:
+            if path.exists():
+                old = read_json(path)
+                if old.get('ip') == ip and old.get('country') and 0 <= time.time() - old['country_checked'] < 86400:
+                    result.update(country=old['country'], country_checked=old['country_checked'], pending_country=False)
+            write_json(path, result)
+        except (Error, KeyError, TypeError, OSError):
+            pass
+
+    def exit_location(self, row, refresh=False, cached_only=False, cooldown=0, *, pointer=None):
         port = row['port']
-        path = self.revision(port, read_json(self.pointer_path(port))) / 'exit-location.json'
+        path = self.revision(port, pointer or read_json(self.pointer_path(port))) / 'exit-location.json'
         cached = {'ip': '', 'country': '', 'checked': 0}
         age = float('inf')
         country_at = 0
@@ -509,9 +576,18 @@ class Manager:
         except (Error, KeyError, TypeError):
             pass
         lifetime = cooldown if refresh else (86400 if cached['country'] else 300)
-        if cached_only or 0 <= age < lifetime:
+        if cached_only:
             return cached
         from exit_location import country_for
+        if cached.get('pending_country') and 0 <= age < lifetime:
+            cached.pop('pending_country')
+            cached.update(country=country_for(cached['ip']), country_checked=time.time())
+            try:
+                write_json(path, cached)
+            except OSError:
+                pass
+        if 0 <= age < lifetime:
+            return cached
         try:
             ip, _ = self.verify(row)
         except (Error, OSError):
@@ -545,10 +621,14 @@ class Manager:
         with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as pool:
             return dict(pool.map(detect, candidates))
 
-    def backup(self):
+    def backup(self, kind='manual', *, pointers=None):
         directory = self.root / 'backups'
-        name = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8] + '.backup.json'
-        write_json(directory / name, {'schema': 1, 'relays': self.rows()})
+        name = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8] + f'.{kind}.backup.json'
+        pointers = self.pointers() if pointers is None else pointers
+        rows = [self.row(port, pointers[port]) for port in sorted(pointers, key=int)]
+        notes = {port: {'text': p['note'], 'private': bool(p.get('private_note'))}
+                 for port, p in pointers.items() if p.get('note')}
+        write_json(directory / name, {'schema': 2, 'relays': rows, 'notes': notes})
         return directory / name
 
     def set_pointer(self, port, pointer):
@@ -570,7 +650,8 @@ class Manager:
                 self.backend.stop_shared()
             except (Error, OSError, subprocess.TimeoutExpired):
                 raise Error('无法停止共享入口以回滚；事务记录已保留。') from None
-        for port in pending['ports']:
+        services = [p for p in pending['ports'] if p not in pending.get('metadata_only', [])]
+        for port in services:
             try:
                 self.backend.apply(int(port), None)
             except Exception:
@@ -579,7 +660,7 @@ class Manager:
             raise Error('回滚尚未完成，受影响端口：' + ', '.join(failures) + '；事务记录已保留，请修复后再次运行菜单。')
         for port in pending['ports']:
             self.set_pointer(int(port), pending['old'].get(str(port)))
-        for port in pending['ports']:
+        for port in services:
             pointer = pending['old'].get(str(port))
             if pointer:
                 try:
@@ -648,24 +729,44 @@ class Manager:
         if shared[1]:
             self.start_shared(shared)
 
-    def apply(self, changes, verify=True, *, notes=None):
+    def apply(self, changes, verify=True, *, notes=None, private_notes=None, certificate_only=False):
         """Prepare every revision first, journal, atomically switch per-port, rollback."""
         notes = {port: normalize_note(value) for port, value in (notes or {}).items()}
         old = self.pointers()
-        self.backup()
+        private_notes = private_notes or {}
+        self.backup('delete' if all(v is None for v in changes.values()) else 'auto', pointers=old)
         prepared = {}
+        metadata_only = set()
         for port, row in changes.items():
+            previous = self.row(port, old[str(port)]) if str(port) in old else None
+            if row is not None and previous == row and port in notes:
+                pointer = old[str(port)].copy()
+                pointer.pop('note', None)
+                pointer.pop('private_note', None)
+                if notes[port]:
+                    pointer['note'] = notes[port]
+                    if private_notes.get(port):
+                        pointer['private_note'] = True
+                prepared[str(port)] = pointer
+                metadata_only.add(str(port))
+                continue
             if row is None:
                 prepared[str(port)] = None
                 continue
             row = copy.deepcopy(validate(row))
             if row['enabled']:
-                row['resolved_ip'] = resolve(row['upstream_host'])
+                if certificate_only:
+                    if not previous or dict(row, access=previous.get('access')) != previous or 'resolved_ip' not in previous:
+                        raise Error('证书更新不能同时更改中转线路。')
+                else:
+                    row['resolved_ip'] = resolve(row['upstream_host'])
                 check_config(row, self.binary)
             pointer = {'revision': uuid.uuid4().hex}
             note = notes.get(port, old.get(str(port), {}).get('note'))
             if note:
                 pointer['note'] = note
+                if private_notes.get(port, old.get(str(port), {}).get('private_note')):
+                    pointer['private_note'] = True
             directory = self.revision(port, pointer)
             write_json(directory / 'relay.json', row)
             if row['enabled']:
@@ -685,26 +786,59 @@ class Manager:
                     log = self.log / (kind + '-' + str(port) + '.log')
                     log.touch(mode=0o600, exist_ok=True)
                     os.chmod(log, 0o600)
+            if previous and previous.get('resolved_ip') == row.get('resolved_ip') and all(
+                    previous[key] == row[key] for key in ('upstream_host', 'upstream_port', 'upstream_user', 'upstream_password')):
+                old_cache = self.revision(port, old[str(port)]) / 'exit-location.json'
+                if old_cache.is_file():
+                    try:
+                        write_json(directory / 'exit-location.json', read_json(old_cache))
+                    except (Error, OSError):
+                        pass
             prepared[str(port)] = pointer
         future = {**old, **prepared}
         shared_changed = any(
-            data.get(port) and self.row(port, data[port]).get('shared')
-            for data in (old, future) for port in prepared
+            row and row['enabled'] and row.get('shared')
+            for port, row in changes.items() if str(port) not in metadata_only
+        ) or any(
+            row['enabled'] and row.get('shared')
+            for row in (self.row(p, old[p]) for p in prepared if p in old and p not in metadata_only)
         )
         shared = self.prepare_shared(future) if shared_changed else None
-        pending = {'old': old, 'ports': list(prepared), 'shared_changed': shared_changed}
+        # A new independent listener may need a port currently held by the
+        # shared process. Otherwise keep serving the group during verification.
+        stop_early = shared_changed and not certificate_only and any(
+            row and row['enabled'] and row.get('access') and not row.get('shared')
+            for row in changes.values())
+        pending = {'old': old, 'ports': list(prepared), 'shared_changed': stop_early,
+                   'metadata_only': sorted(metadata_only)}
         write_json(self.root / 'pending.json', pending)
         try:
-            if shared_changed:
+            if stop_early:
                 self.backend.stop_shared()
             for port, pointer in prepared.items():
                 self.set_pointer(int(port), pointer)
             for port, pointer in prepared.items():
+                if port in metadata_only:
+                    continue
                 row = self.row(port, pointer) if pointer else None
-                self.backend.apply(int(port), row)
+                if row and port not in old:
+                    log = self.log / f'relay-{port}.log'
+                    if log.is_file() and log.stat().st_size:
+                        with log.open('ab') as stream:
+                            stream.write(b'\n# relay generation\n')
+                if certificate_only:
+                    self.backend.refresh_certificate(int(port), row)
+                else:
+                    self.backend.apply(int(port), row)
                 if verify and row and row['enabled']:
-                    self.verify(row)
+                    ip, _ = self.verify(row)
+                    if row.get('access'):
+                        self.cache_verified(row, pointer, ip)
             if shared_changed:
+                if not stop_early:
+                    pending['shared_changed'] = True
+                    write_json(self.root / 'pending.json', pending)
+                    self.backend.stop_shared()
                 self.start_shared(shared)
             (self.root / 'pending.json').unlink()
         except Exception as exc:
@@ -714,9 +848,12 @@ class Manager:
                 raise rollback from exc
             raise Error('操作失败，已自动回滚到旧配置。' + (str(exc) if isinstance(exc, Error) else '')) from exc
 
-    def restore(self, path):
+    def restore(self, path, *, missing_only=False):
         data = read_json(path)
-        if not isinstance(data, dict) or set(data) != {'schema', 'relays'} or data['schema'] != 1 or not isinstance(data['relays'], list):
+        if (not isinstance(data, dict) or not isinstance(data.get('relays'), list)
+                or not ((data.get('schema') == 1 and set(data) == {'schema', 'relays'})
+                        or (data.get('schema') == 2 and set(data) == {'schema', 'relays', 'notes'}
+                            and isinstance(data['notes'], dict)))):
             raise Error('备份格式无效。')
         desired = {}
         for row in data['relays']:
@@ -724,10 +861,46 @@ class Manager:
             if row['port'] in desired:
                 raise Error('备份中存在重复端口。')
             desired[row['port']] = row
+        notes = data.get('notes', {})
+        if set(notes) - set(map(str, desired)) or any(
+                not isinstance(v, dict) or set(v) != {'text', 'private'} or not isinstance(v['text'], str)
+                or type(v['private']) is not bool for v in notes.values()):
+            raise Error('备份中的备注无效。')
         current = {row['port']: row for row in self.rows()}
-        changes = {p: desired.get(p) for p in current.keys() | desired.keys() if current.get(p) != desired.get(p)}
+        old = self.pointers()
+        if missing_only:
+            from certificates import for_new
+            desired = {p: row for p, row in desired.items() if p not in current}
+            for row in desired.values():
+                if row.get('access') and row['access'].get('certificate_trust') == 'system':
+                    from access import AccessError
+                    try:
+                        updated = for_new(self, row['access'])
+                    except AccessError as exc:
+                        raise Error(str(exc)) from None
+                    if updated['server_name'] != row['access']['server_name']:
+                        raise Error('原域名与当前证书不一致，请先核对域名。')
+                    row['access'] = updated
+            reserved = {r['access']['port'] for r in current.values() if r.get('access')}
+            if any(r.get('access') and r['access']['port'] in reserved for r in desired.values()):
+                raise Error('原公网端口已被其他节点使用，已取消恢复。')
+        restore_notes, private_notes = {}, {}
+        for p, row in desired.items():
+            present = old.get(str(p), {}).get('note', '')
+            # Legacy backups have no names. Never inherit a different relay's name.
+            if data['schema'] == 1 and current.get(p) == row:
+                continue
+            value = notes.get(str(p), {})
+            note = normalize_note(value.get('text', ''))
+            private = value.get('private', False)
+            if (note != present or current.get(p) != row
+                    or bool(old.get(str(p), {}).get('private_note')) != private):
+                restore_notes[p], private_notes[p] = note, private
+        affected = desired.keys() if missing_only else current.keys() | desired.keys()
+        changes = {p: desired.get(p) for p in affected if current.get(p) != desired.get(p) or p in restore_notes}
         if changes:
-            self.apply(changes)
+            self.apply(changes, notes=restore_notes, private_notes=private_notes)
+        return len(changes)
 
     def run(self, port):
         row = self.row(port)
@@ -824,6 +997,8 @@ def upstream_row(manager, line, previous=None):
     row.update(port=port, client_user=old.get('client_user', 'client' + str(port - FIRST + 1).zfill(2)),
                client_password=old.get('client_password', secrets.token_urlsafe(24)),
                sources=old.get('sources', ['127.0.0.1']), bind=old.get('bind', '127.0.0.1'), enabled=True)
+    if old.get('resolved_ip') and old.get('upstream_host') == row['upstream_host']:
+        row['resolved_ip'] = old['resolved_ip']
     if old.get('access'):
         row['access'] = copy.deepcopy(old['access'])
     if old.get('shared'):
@@ -935,11 +1110,11 @@ def public_address(manager, detect=True, fallback=None):
     return address
 
 
-def export_dual(manager, refresh=False):
+def export_dual(manager, refresh=False, *, cached_only=False):
     from access import AccessError, configs
     rows = manager.rows(with_note=True)
     address = public_address(manager)
-    locations = manager.exit_locations(rows, refresh=refresh)
+    locations = manager.exit_locations(rows, refresh=refresh, cached_only=cached_only)
     try:
         files = configs(rows, address, locations)
     except AccessError as exc:
@@ -988,11 +1163,11 @@ def export_dual(manager, refresh=False):
 
 def add_access(manager, row, shared):
     from access import AccessError, generate
-    from certificates import for_new
+    from certificates import new_material
     if not manager.access_binary.is_file():
         raise Error('双模式核心尚未安装，请先运行新版一键安装命令。')
     try:
-        row['access'] = for_new(manager, generate(manager.rows(), row['port']))
+        row['access'] = generate(manager.rows(), row['port'], new_material(manager))
     except AccessError as exc:
         raise Error(str(exc)) from None
     if shared:
@@ -1256,6 +1431,78 @@ def delete_relays(manager):
     print('已删除 ' + str(len(ports)) + ' 条中转。')
 
 
+def old_history(manager, now):
+    """Only consider known application files, never live state or manual snapshots."""
+    if (manager.root / 'pending.json').exists():
+        raise Error('存在未完成事务，暂不清理。')
+    cutoff = now - 30 * 86400
+    files = []
+    backup_dir = manager.root / 'backups'
+    automatic = sorted((p for p in backup_dir.glob('*.backup.json')
+                        if re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{8}\.(auto|delete)\.backup\.json', p.name)
+                        and not p.is_symlink() and p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not backup_dir.is_symlink():
+        files.extend(p for p in automatic[10:] if p.stat().st_mtime < cutoff)
+    live = manager.pointers()
+    allowed = {'relay.json', '3proxy.cfg', 'access.json', 'private-key.pem', 'certificate.pem', 'exit-location.json'}
+    for directory in (manager.root / 'ports').glob('*/revisions'):
+        port = directory.parent.name
+        if (not re.fullmatch(r'2[0-9]{4}', port) or directory.is_symlink() or directory.parent.is_symlink()
+                or directory.parent.parent.is_symlink() or not directory.is_dir()):
+            continue
+        current = live.get(port, {}).get('revision')
+        revisions = [p for p in directory.iterdir() if p.name != current and re.fullmatch('[0-9a-f]{32}', p.name)
+                     and not p.is_symlink() and p.is_dir()]
+        for p in sorted(revisions, key=lambda p: p.stat().st_mtime, reverse=True)[2:]:
+            children = list(p.iterdir())
+            if p.stat().st_mtime < cutoff and all(f.name in allowed and f.is_file() and not f.is_symlink()
+                                                 and f.stat().st_mtime < cutoff for f in children):
+                files.extend(children)
+    return files
+
+
+def maintenance(manager, option):
+    with manager.lock(read_only=True):
+        if option == '30':
+            backups = list((manager.root / 'backups').glob('*.delete.backup.json'))
+            if not backups:
+                print('没有可用的删除前备份。')
+                return
+            path = max(backups, key=lambda p: p.stat().st_mtime_ns)
+            pointers = manager.pointers()
+            missing = [str(r['port']) for r in read_json(path)['relays'] if str(r['port']) not in pointers]
+            if not missing:
+                print('最近删除前的中转端口均已存在，未覆盖任何节点。')
+                return
+            print('从最近删除前的备份补回端口 ' + '、'.join(missing) + '。共享组连接可能短暂中断。')
+        else:
+            files = old_history(manager, time.time())
+            if not files:
+                print('没有可清理的历史文件。')
+                return
+            size = sum(p.stat().st_size for p in files)
+            print(f'仅清理超过 30 天的自动备份和旧配置，共 {len(files)} 个文件，约 {size / 1048576:.2f} MiB。')
+            print('保留手动备份、旧版未分类备份、最近 10 份自动备份、当前配置及每个端口最近两份旧配置。')
+    if not confirm('确认补回缺失节点？' if option == '30' else '永久清理以上历史文件？'):
+        return
+    with manager.lock():
+        if option == '30':
+            if pointers != manager.pointers() or not path.is_file():
+                raise Error('节点或备份已改变，请重新核对。')
+            count = manager.restore(path, missing_only=True)
+            print(f'已补回 {count} 条中转。')
+        else:
+            safe = set(old_history(manager, time.time()))
+            if not set(files).issubset(safe):
+                raise Error('清理范围已变化，请重新核对。')
+            for path in files:
+                path.unlink()
+            for directory in {p.parent for p in files if p.parent.parent.name == 'revisions'}:
+                with contextlib.suppress(OSError):
+                    directory.rmdir()
+            print('历史清理完成。')
+
+
 def uninstall(manager):
     from shared_access import UNIT
     from domain_web import disable as disable_domain_web
@@ -1299,7 +1546,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加加密 TCP + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用加密 TCP + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 调整公网入口（关闭 SS / TUIC / Hysteria 2）\n26. 按端口选择共享或独立 sing-box\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n0. 退出')
+            print('1. 一键添加加密 TCP + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用加密 TCP + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 调整公网入口（关闭 SS / TUIC / Hysteria 2）\n26. 按端口选择共享或独立 sing-box\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
@@ -1337,6 +1584,9 @@ def menu(manager):
                 from domain_web import configure, open_dashboard
                 (open_dashboard if option == '28' else configure)(manager)
                 continue
+            if option in ('30', '31'):
+                maintenance(manager, option)
+                continue
             if option == '3':
                 delete_relays(manager)
                 continue
@@ -1347,6 +1597,9 @@ def menu(manager):
                     previous = select_row(manager) if option == '4' else None
                     note = ask_note() if previous is None else ''
                     row = pasted_row(manager, previous) if previous else new_row(manager, local_tuic=option == '15')
+                    if row == previous:
+                        print('上游配置未改变，服务保持运行。')
+                        continue
                     if row.get('shared'):
                         print('保存后会重启共享入口，组内连接可能短暂断开。')
                     manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
@@ -1437,11 +1690,11 @@ def menu(manager):
                         raise Error('编号无效。')
                     if confirm('恢复会替换当前中转配置，确认？'):
                         manager.restore(backups[index - 1])
-                        print('恢复完成，启用端口的出口已验证。')
+                        print('恢复完成，已验证发生配置变化的启用端口。')
                 elif option == '26':
                     configure_topology(manager)
                 else:
-                    print('无效选项，请输入 0–29。')
+                    print('无效选项，请输入 0–31。')
         except Error as exc:
             print('错误：' + str(exc))
             if (manager.root / 'pending.json').exists():

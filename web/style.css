@@ -138,3 +138,21 @@ dd { margin: 4px 0 0; font-weight: 620; overflow-wrap: anywhere; }
   dl { grid-template-columns: 1fr; }
 }
 [hidden] { display: none !important; }
+
+.version { font-size: 12px; font-weight: 500; white-space: nowrap; }
+.heading, .bar { flex-wrap: wrap; }
+.row-actions > *, .note-editor button, .note-editor input, .delete-confirm button,
+.delete-controls button, #batch-delete { min-height: 44px; }
+.row-actions > *, .note-editor button { min-width: 44px; }
+.note-editor form { gap: 9px; flex-wrap: wrap; }
+.note-editor input { flex: 1 1 104px; }
+.note-editor summary { display: list-item; line-height: 44px; }
+tr[data-toggle="resume"] .state { color: var(--error-ink); font-weight: 700; }
+@media (max-width: 430px) {
+  .bar { gap: 4px; padding-block: 6px; }
+  .bar .subtle { font-size: 13px; padding-inline: 6px; }
+  .brand { font-size: 14px; flex-wrap: wrap; }
+  .note-editor { margin-left: 0; }
+}
+.note-editor .private { flex-basis: 100%; font-size: 13px; font-weight: 500; }
+.private input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; padding: 0; }

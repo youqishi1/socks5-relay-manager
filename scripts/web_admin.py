@@ -52,13 +52,13 @@ def safe_destination(value):
     return '/'
 
 
-def delete_selection(manager, value):
+def delete_selection(manager, value, action='/delete'):
     pointers = manager.pointers()
     ports = selected_ports(value, pointers)
     # The confirmation must refer to the exact nodes the user reviewed, even
     # if a port is reconfigured or reused before submitting the form.
     snapshot = {str(port): pointers[str(port)] for port in ports}
-    version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode('ascii')).hexdigest()
+    version = hashlib.sha256(json.dumps([action, snapshot], sort_keys=True).encode('ascii')).hexdigest()
     return ports, version
 
 
@@ -71,8 +71,10 @@ class AdminServer(HTTPServer):
         self.failed_logins = {}
         self.next_login = 0
         self.auth_lock = threading.RLock()
+        self.probe_lock = threading.Lock()
         self.last_used = time.monotonic()
         self.domain, self.port = domain, port
+        self.certificate_expiry = None
         self.scheme = 'https' if domain else 'http'
         super().__init__(('127.0.0.1', port), AdminHandler, bind_and_activate=listener is None)
         if listener is not None:
@@ -238,16 +240,19 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return self.response(200, views.login(destination))
             if not self.authenticated():
                 return self.redirect('/login?next=' + quote(safe_destination(target.path), safe='/'))
-            if target.path in ('/', '/delete'):
+            if target.path in ('/', '/delete', '/pause', '/resume'):
                 query = parse_qs(target.query, max_num_fields=4)
                 activity = query.get('activity') == ['1']
-                if target.path == '/delete':
+                if target.path != '/':
                     with self.server.manager.lock(wait=False, read_only=True):
-                        ports, version = delete_selection(self.server.manager, query.get('ports', [''])[0])
+                        ports, version = delete_selection(self.server.manager, query.get('ports', [''])[0], target.path)
                         rows = [self.server.manager.row(port, with_note=True) for port in ports]
-                    return self.response(200, views.delete_confirmation(rows, self.csrf, version, activity))
+                    self.check_state(rows, target.path)
+                    return self.response(200, views.delete_confirmation(rows, self.csrf, version, activity, target.path))
                 deleted = query.get('deleted', [''])[0]
-                return self.page('/', activity=activity, deleted=int(deleted) if re.fullmatch(r'[1-9][0-9]{0,3}', deleted) else 0)
+                notice = {'paused': '所选中转已暂停。', 'resumed': '所选中转已恢复。'}.get(query.get('result', [''])[0], '')
+                return self.page('/', activity=activity, notice=notice,
+                                 deleted=int(deleted) if re.fullmatch(r'[1-9][0-9]{0,3}', deleted) else 0)
             self.page(target.path)
         except OperationBusy as exc:
             self.error(409, str(exc), True)
@@ -256,7 +261,12 @@ class AdminHandler(BaseHTTPRequestHandler):
         except (OSError, KeyError, TypeError, ValueError):
             self.error(500, '暂时无法读取后台或节点配置，请从 VPS 终端检查状态。')
 
-    def page(self, path, activity=False, deleted=0):
+    @staticmethod
+    def check_state(rows, action):
+        if action != '/delete' and any(row['enabled'] != (action == '/pause') for row in rows):
+            raise Error('请只选择已启用的中转暂停，或只选择已暂停的中转恢复。')
+
+    def page(self, path, activity=False, deleted=0, notice=''):
         manager = self.server.manager
         csrf = self.csrf
         match = NODE.fullmatch(path)
@@ -266,15 +276,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             return self.error(404, '找不到此页面。', True)
         with manager.lock(wait=False, read_only=True):
             if path == '/':
-                rows = manager.rows(with_note=True)
+                rows = manager.rows(with_note=True, web=True)
                 row, action = None, None
             else:
                 port, action = int(match.group(1)), match.group(2)
-                if str(port) not in manager.pointers():
+                pointer = manager.current_pointer(port)
+                if not pointer:
                     return self.error(404, '此中转已不存在。', True)
-                row = manager.row(port, with_note=True)
+                row = manager.row(port, pointer=pointer, with_note=True, web=True)
                 rows = [row]
-            metadata = ({node['port']: manager.exit_location(node, cached_only=True)
+            metadata = ({node['port']: manager.exit_location(node, cached_only=True, pointer=node['_pointer'])
                          for node in rows if node['enabled']} if action != 'edit' else {})
             locations = {port: (entry['ip'], entry['country']) for port, entry in metadata.items()}
             checked = {port for port, entry in metadata.items() if entry['checked']}
@@ -289,7 +300,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             if activity:
                 from web_activity import snapshot
                 observed = snapshot(rows, manager.log)
-            return self.response(200, views.index(rows, locations, csrf, address, warning, checked, observed, deleted))
+            if self.server.certificate_expiry:
+                seconds = self.server.certificate_expiry - time.time()
+                if seconds <= 30 * 86400:
+                    expiry = ('已过期' if seconds <= 0 else '将在 ' + str(int((seconds + 86399) // 86400)) + ' 天内到期')
+                    warning = ' '.join(filter(None, [warning, f'当前后台证书{expiry}。请检查续期情况，手动 DNS 验证请用菜单 22 续期。']))
+            pending = {p for p, entry in metadata.items() if entry.get('pending_country')}
+            return self.response(200, views.index(rows, locations, csrf, address, warning, checked, observed,
+                                                  deleted, notice, pending))
         if action == 'edit':
             return self.response(200, views.edit(row, csrf))
         if action in ('qr', 'qr.png'):
@@ -345,6 +363,33 @@ class AdminHandler(BaseHTTPRequestHandler):
         secure = '; Secure' if self.server.domain else ''
         return name + '=' + value + '; Path=/; HttpOnly; SameSite=Strict' + secure + ('' if value else '; Max-Age=0')
 
+    def detect(self, port):
+        manager = self.server.manager
+        if not self.server.probe_lock.acquire(blocking=False):
+            raise OperationBusy('已有出口正在检测，请稍后重试。')
+        try:
+            with manager.lock(wait=False, read_only=True):
+                pointer = manager.current_pointer(port)
+                if not pointer:
+                    raise Error('此中转已不存在。')
+                previous = manager.row(port, pointer=pointer, with_note=True)
+                if not previous['enabled']:
+                    raise Error('请先启用此中转。')
+            # Never hold the global lock across network I/O. The result is
+            # written only to the original revision, never to a reused port.
+            result = manager.exit_location(previous, refresh=True, cooldown=EXIT_COOLDOWN, pointer=pointer)
+            with manager.lock(wait=False, read_only=True):
+                if manager.current_pointer(port) != pointer:
+                    raise OperationBusy('节点已改变，请刷新后重新检测。')
+                links = self.node_shares(previous, {port: (result['ip'], result['country'])})
+        finally:
+            self.server.probe_lock.release()
+        if self.headers.get('Accept') == 'application/json':
+            locations = {port: (result['ip'], result['country'])}
+            data = {'ok': bool(result['ip']), 'text': views.exit_text(previous, locations, {port}), 'links': links}
+            return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
+        return self.redirect('/nodes/' + str(port))
+
     def update(self, path, fields):
         manager = self.server.manager
         if path == '/logout':
@@ -352,48 +397,54 @@ class AdminHandler(BaseHTTPRequestHandler):
                 if self.session == self.server.session:
                     self.server.session = self.server.csrf = ''
             return self.redirect('/login', ('Set-Cookie', self.cookie('')))
-        if path == '/delete':
+        if path in ('/delete', '/pause', '/resume'):
             with manager.lock(wait=False):
-                ports, version = delete_selection(manager, fields.get('ports', ''))
+                ports, version = delete_selection(manager, fields.get('ports', ''), path)
                 if fields.get('version') != version:
                     return self.error(409, '所选中转已变更，请返回列表重新选择。', True)
-                manager.apply(dict.fromkeys(ports))
+                if path == '/delete':
+                    manager.apply(dict.fromkeys(ports))
+                    result = 'deleted=' + str(len(ports))
+                else:
+                    rows = [manager.row(port) for port in ports]
+                    self.check_state(rows, path)
+                    manager.apply({row['port']: dict(row, enabled=path == '/resume') for row in rows})
+                    result = 'result=' + ('paused' if path == '/pause' else 'resumed')
             activity = '&activity=1' if fields.get('activity') == '1' else ''
-            return self.redirect('/?deleted=' + str(len(ports)) + activity)
+            return self.redirect('/?' + result + activity)
         match = NODE.fullmatch(path)
         action = match.group(2) if match else ''
         if path != '/add' and action not in ('edit', 'detect', 'note'):
             return self.error(404, '找不到此操作。', True)
+        port = int(match.group(1)) if match else None
+        if action == 'detect':
+            return self.detect(port)
         with manager.lock(wait=False):
-            port = int(match.group(1)) if match else None
-            if port and str(port) not in manager.pointers():
-                return self.error(404, '此中转已不存在。', True)
+            if port:
+                pointer = manager.current_pointer(port)
+                if not pointer:
+                    return self.error(404, '此中转已不存在。', True)
+                if fields.get('version') != views.node_version(pointer):
+                    return self.error(409, '节点已改变，请刷新后重新操作。', True)
             if action == 'note':
                 if 'note' not in fields:
                     raise Error('未收到备注，请重新提交。')
-                row = manager.set_note(port, fields['note'])
+                row = manager.set_note(port, fields['note'], private=fields.get('private_note') == '1')
                 if self.headers.get('Accept') == 'application/json':
                     locations = {}
                     if row['enabled'] and row.get('access'):
                         entry = manager.exit_location(row, cached_only=True)
                         locations[port] = (entry['ip'], entry['country'])
-                    data = {'note': row.get('note', ''), 'links': self.node_shares(row, locations)}
+                    data = {'note': row.get('note', ''), 'links': self.node_shares(row, locations),
+                            'version': views.node_version(manager.current_pointer(port))}
                     return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
                 return self.redirect('/')
-            previous = manager.row(port, with_note=action == 'detect') if port else None
-            if action == 'detect':
-                if not previous['enabled']:
-                    raise Error('请先启用此中转。')
-                result = manager.exit_location(previous, refresh=True, cooldown=EXIT_COOLDOWN)
-                if self.headers.get('Accept') == 'application/json':
-                    locations = {port: (result['ip'], result['country'])}
-                    data = {'ok': bool(result['ip']), 'text': views.exit_text(previous, locations, {port}),
-                            'links': self.node_shares(previous, locations)}
-                    return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
-                return self.redirect('/nodes/' + str(port))
+            previous = manager.row(port, pointer=pointer) if port else None
             try:
                 saved = save_node(manager, fields, previous)
             except (Error, AccessError) as exc:
+                if previous:
+                    previous['_pointer'] = pointer
                 return self.response(400, views.edit(previous, self.csrf, str(exc), draft=fields))
         self.redirect('/nodes/' + str(saved['port']))
 
@@ -416,7 +467,8 @@ def save_node(manager, fields, previous=None):
         else:
             row.pop('shared', None)
     if row != previous:
-        manager.apply({row['port']: row}, notes={row['port']: note} if note else None)
+        options = {'private_notes': {row['port']: True}} if note and fields.get('private_note') == '1' else {}
+        manager.apply({row['port']: row}, notes={row['port']: note} if note else None, **options)
     return row
 
 

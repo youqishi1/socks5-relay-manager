@@ -54,18 +54,23 @@ class Fixture:
             raise manager.OperationBusy('正在更新中转，请稍后重试。')
         yield
 
-    def rows(self, with_note=False):
-        return [self.row(port, with_note) for port in self.data]
+    def rows(self, with_note=False, web=False):
+        return [self.row(port, with_note, web=web) for port in self.data]
 
-    def row(self, port, with_note=False):
+    def row(self, port, with_note=False, pointer=None, web=False):
         row = copy.deepcopy(self.data[port])
+        if web:
+            row['_pointer'] = self.pointers()[str(port)]
         if with_note and self.notes.get(port):
             row['note'] = self.notes[port]
         return row
 
-    def set_note(self, port, note):
+    def set_note(self, port, note, *, private=False):
         self.notes[port] = note.strip()
         return self.row(port, with_note=True)
+
+    def current_pointer(self, port):
+        return self.pointers().get(str(port))
 
     def pointers(self):
         return {str(port): {'note': self.notes.get(port, '')} for port in self.data}
@@ -83,7 +88,7 @@ class Fixture:
         self.notes.update(notes or {})
         self.writes += 1
 
-    def exit_location(self, row, refresh=False, cached_only=False, cooldown=0):
+    def exit_location(self, row, refresh=False, cached_only=False, cooldown=0, pointer=None):
         assert refresh or cached_only
         port = row['port']
         if refresh:
@@ -177,6 +182,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/add', {}, {'Origin': 'https://foreign.example'})[0], 403)
         self.assertEqual(self.call('/add', dict(form, csrf='invalid'))[0], 403)
         self.assertEqual(self.instance.writes, 0)
+        form['version'] = web_views.node_version(self.instance.pointers()['20001'])
         before = self.instance.row(20001)
         self.assertEqual(self.call('/nodes/20001/edit', form)[0], 303)
         changed = self.instance.row(20001)
@@ -272,6 +278,7 @@ class WebTests(unittest.TestCase):
     def test_home_renames_without_probing_or_changing_the_node(self):
         self.login()
         form = {'csrf': self.server.csrf, 'note': ' 办公 <A> '}
+        form['version'] = web_views.node_version(self.instance.pointers()['20001'])
         target = '/nodes/20001/note'
         accept = {'Accept': 'application/json'}
         self.assertEqual(self.call(target, dict(form, csrf='bad'), accept)[0], 403)
@@ -284,7 +291,8 @@ class WebTests(unittest.TestCase):
         self.assertIn('8.8.8.8-20001-TUIC', result['links']['tuic'])
         self.assertIn('办公 &lt;A&gt;', self.call('/')[2].decode())
         self.assertIn('办公 &lt;A&gt;-美国-', self.call('/nodes/20001/qr')[2].decode())
-        self.assertEqual(self.call(target, dict(form, note=''), accept)[0], 200)
+        self.assertEqual(self.call(target, dict(form, note=''), accept)[0], 409)
+        self.assertEqual(self.call(target, dict(form, note='', version=result['version']), accept)[0], 200)
         self.assertNotIn('办公', self.call('/')[2].decode())
         self.assertEqual(self.instance.row(20001), original)
         self.assertEqual((self.instance.probes, self.instance.writes), (0, 0))
@@ -339,6 +347,37 @@ class WebTests(unittest.TestCase):
         self.assertEqual((status, headers['Location']), (303, '/?deleted=2&activity=1'))
         self.assertEqual(list(self.instance.data), [20003])
         self.assertEqual((self.instance.writes, self.instance.probes), (1, 0))
+
+    def test_expiring_cert_warning_and_pending_country(self):
+        self.login()
+        self.server.certificate_expiry = 1
+        self.instance.outcomes[20001]['pending_country'] = True
+        page = self.call('/')[2].decode()
+        self.assertIn('证书已过期', page)
+        self.assertIn('data-exit-ready="no"', page)
+        self.assertIn('8.8.8.8', page)
+        self.assertEqual(self.instance.probes, 0)
+
+    def test_pause_and_resume_require_review_of_the_same_action(self):
+        self.login()
+        ports = '20001,20002'
+        row = self.instance.row(20001)
+        self.instance.data[20002] = dict(row, port=20002, shared=True)
+        self.instance.notes[20002] = '小王'
+        self.assertIn('v' + web_views.VERSION, self.call('/')[2].decode())
+        for action in ('/pause', '/resume'):
+            status, _, body = self.call(action + '?ports=' + ports)
+            self.assertEqual(status, 200)
+            self.assertIn('小王', body.decode())
+            _, version = web_admin.delete_selection(self.instance, ports, action)
+            form = dict(csrf=self.server.csrf, ports=ports, version=version)
+            self.assertEqual(self.call('/delete', form)[0], 409)
+            self.assertEqual(self.call(action, form)[0], 303)
+            self.assertEqual(self.call(action, form)[0], 400)
+            self.assertTrue(all(r['enabled'] == (action == '/resume') for r in self.instance.rows()))
+        self.assertEqual(self.instance.row(20001), row)
+        self.assertEqual(self.instance.notes[20002], '小王')
+        self.assertEqual(self.instance.writes, 2)
 
     def test_usage_reads_existing_sockets_and_log_only_when_requested(self):
         self.login()
