@@ -4,6 +4,7 @@ import json
 from html import escape
 from pathlib import Path
 
+from web_assets import CSS, ICON, JS
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
@@ -17,16 +18,17 @@ def node_version(pointer):
 
 
 def page(title, body, csrf='', layout=''):
+    script = f'<script>{JS}</script>' if csrf else ''
     version = f'<small class="version">v{VERSION}</small>' if csrf else ''
     logout = (f'<form action="/logout" method="post">{hidden("csrf", csrf)}'
               '<button class="subtle" type="submit">退出后台</button></form>') if csrf else ''
     return f'''<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{escape(title)} · SOCKS5 中转管理</title><link rel="stylesheet" href="/style.css?v={VERSION}">
-<link rel="icon" type="image/png" href="/icon.png?v={VERSION}"><script defer src="/app.js?v={VERSION}"></script>
-<header><div class="bar"><a class="brand" href="/"><img src="/icon.png" width="36" height="36" alt="">
+<html lang="zh-CN" data-version="{escape(VERSION)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(title)} · SOCKS5 中转管理</title><style>{CSS}</style>
+<link rel="icon" type="image/png" href="{ICON}"></head><body>
+<header><div class="bar"><a class="brand" href="/"><img src="{ICON}" width="36" height="36" alt="">
 <span>SOCKS5 中转管理</span>{version}</a>{logout}</div></header>
-<main class="{layout}">{body}</main></html>'''
+<main class="{layout}">{body}</main>{script}</body></html>'''
 
 
 def hidden(name, value):

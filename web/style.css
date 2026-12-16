@@ -44,13 +44,13 @@ a:hover { text-decoration-thickness: 2px; }
 .login form { margin-top: 16px; }
 .login button { margin-top: 18px; }
 .wide { width: 100%; }
-button, .button { appearance: none; min-height: 42px; border-radius: 999px; border: 1px solid transparent; padding: 8px 17px;
+button, .button { appearance: none; min-height: 44px; border-radius: 999px; border: 1px solid transparent; padding: 8px 17px;
   background: var(--primary); color: var(--on-primary); text-decoration: none; font: inherit; font-weight: 650;
   display: inline-flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
 button:hover, .button:hover { filter: brightness(1.17); }
 .secondary { color: var(--primary); background: var(--panel); border-color: var(--outline); }
 .subtle { color: var(--primary); background: transparent; }
-.small { min-height: 34px; padding: 4px 11px; font-size: 14px; }
+.small { padding: 4px 11px; font-size: 14px; }
 .danger { background: var(--error-ink); color: var(--on-primary); }
 .danger-secondary { color: var(--error-ink); background: var(--panel); border-color: var(--error-ink); }
 .danger, .danger-secondary, #batch-delete, .delete-controls button, .delete-confirm .button { min-height: 44px; }
@@ -92,7 +92,7 @@ td small { display: block; margin-top: 3px; }
 .row-actions { gap: 5px; }
 .copy-status { margin-bottom: 10px; }
 #copy-fallback { margin-bottom: 14px; }
-[data-detect] { margin: 4px 0 4px 6px; min-height: 28px; padding: 2px 9px; font-size: 12px; }
+[data-detect] { margin: 4px 0 4px 6px; min-width: 44px; padding: 4px 10px; font-size: 13px; }
 .node-note { display: block; font-weight: 650; overflow-wrap: anywhere; }
 .note-editor { margin-top: 4px; }
 .note-editor summary { width: fit-content; cursor: pointer; color: var(--primary); font-size: 13px; }

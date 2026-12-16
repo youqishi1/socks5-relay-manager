@@ -16,7 +16,7 @@ TCP 使用 Shadowsocks 2022，TUIC 使用 QUIC/TLS。两种入口共用公网端
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.8.0/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.8.1/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。
@@ -103,6 +103,8 @@ socks5://账号:密码@IP:端口
 升级后刷新域名后台并重新登录。安装器会退出已运行的旧网页进程，下次访问会从当前版本启动。SSH 隧道方式在旧终端按 Ctrl+C，再重新运行原来的 SSH 命令。
 
 网页首页可直接复制某条已启用节点的 SS、TUIC 或 HY2 链接，也可复制当前搜索筛选后的列表。公共 CA 的 TUIC 可复制普通链接，自签 TUIC 使用带证书的 v2rayN 导入链接。复制在浏览器内完成，不请求 VPS。网页读取遇到另一项配置操作时即时提示，保存节点仍会验证连接。
+
+**网页显示修复（v1.8.1）**  登录页和管理页随 HTML 返回样式和图标，管理页同时带上交互脚本。安装时保留一份只含这三项的资源包，网页后台按需加载，不增加常驻服务。若旧版页面只剩文字或按钮失效，执行 `sb1` → **12** → **1** 更新，刷新原网址并重新登录。域名和后台密码保留。
 
 **日常管理**
 

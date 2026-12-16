@@ -154,7 +154,7 @@ try:
             response.read()
             conn.request('GET', '/login')
             response = conn.getresponse()
-            assert response.status == 200 and b'/app.js?v=1.6.6' in response.read()
+            assert response.status == 200 and b'data-version="1.6.6"' in response.read()
         finally:
             conn.close()
         assert manager.backend.call('is-active', '--quiet', domain_web.SERVICE, required=False)
@@ -171,12 +171,20 @@ try:
         expected_version = Path('VERSION').read_text().strip()
         assert current_version.read_text().strip() == expected_version
         conn = LocalHTTPS(fixture.domain, public_port, context=fixture.context(), timeout=8)
+        web_dir = m.APP / 'current' / 'web'
+        offline = web_dir.with_name('web.offline-test')
+        web_dir.rename(offline)
         try:
             conn.request('GET', '/login')
             response = conn.getresponse()
-            expected = ('/app.js?v=' + expected_version).encode()
-            assert response.status == 200 and expected in response.read()
+            html = response.read()
+            assert response.status == 200 and f'data-version="{expected_version}"'.encode() in html
+            assert b'<style>' in html and b'data:image/png;base64,' in html
+            conn.request('GET', '/app.js')
+            response = conn.getresponse()
+            assert response.status == 200 and b'applyFilters' in response.read()
         finally:
+            offline.rename(web_dir)
             conn.close()
         assert subprocess.check_output(show_pid) != pid
         print('PASS: upgraded HTTPS keeps its socket and serves the new release on the next request', flush=True)

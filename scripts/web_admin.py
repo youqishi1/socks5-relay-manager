@@ -16,6 +16,7 @@ from access import AccessError, share_links, validate_export_address
 from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, selected_ports, upstream_row, write_json
 from shared_access import MODES, switch
 from tuic_qr import build, png
+from web_assets import POLICY, STATIC
 import web_views as views
 
 
@@ -27,7 +28,6 @@ ATTEMPTS = 5
 PASSWORD_FILE = 'web-password.json'
 HOST = re.compile(r'(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?\Z', re.ASCII)
 NODE = re.compile(r'/nodes/(2[0-9]{4})(?:/(edit|qr|qr\.png|detect|note))?\Z', re.ASCII)
-ASSETS = Path(__file__).resolve().parent.parent / 'web'
 EXIT_COOLDOWN = 60
 
 
@@ -152,9 +152,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Content-Security-Policy',
-                         "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; "
-                         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Security-Policy', POLICY)
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
@@ -231,11 +229,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             _, target = self.request_target()
         except (Error, ValueError):
             return self.error(403, '请直接使用 VPS 菜单显示的后台地址。')
-        asset = {'/style.css': ('style.css', 'text/css'), '/app.js': ('app.js', 'text/javascript'),
-                 '/icon.png': ('icon.png', 'image/png')}.get(target.path)
-        if asset:
+        # Keep old tabs working without looking up individual files per request.
+        if target.path in STATIC:
+            kind, payload = STATIC[target.path]
             cache = 'public, max-age=86400, immutable' if target.query == 'v=' + views.VERSION else 'no-store'
-            return self.response(200, (ASSETS / asset[0]).read_bytes(), asset[1], cache=cache)
+            return self.response(200, payload, kind, cache=cache)
         try:
             if target.path == '/login':
                 destination = safe_destination(parse_qs(target.query, max_num_fields=4).get('next', [''])[0])

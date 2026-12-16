@@ -1,4 +1,7 @@
 """Loopback HTTP, session boundaries, persisted admin password and relay forms."""
+import base64
+import hashlib
+import re
 import contextlib
 import copy
 import http.client
@@ -218,6 +221,27 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.instance.probes, 1)
         self.assertEqual(self.call('/logout', {'csrf': self.server.csrf})[0], 303)
         self.assertEqual(self.call('/nodes/20001/qr.png')[0], 303)
+
+    def test_self_contained_pages_with_hashed_static_content(self):
+        self.login()
+        for path in ('/login', '/', '/?activity=1', '/add', '/nodes/20001/edit', '/nodes/20001/qr'):
+            with self.subTest(path=path):
+                status, headers, body = self.call(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers['Cache-Control'], 'no-store')
+                policy = headers['Content-Security-Policy']
+                self.assertNotIn('unsafe-inline', policy)
+                self.assertNotRegex(body, rb'(?:src|href)="/(?:style\.css|app\.js|icon\.png)')
+                self.assertIn(b'<img src="data:image/png;base64,', body)
+                for tag, name in (('style', 'style.css'), ('script', 'app.js')):
+                    if path == '/login' and tag == 'script':
+                        self.assertNotIn(b'<script', body)
+                        continue
+                    blocks = re.findall(f'<{tag}>(.*?)</{tag}>'.encode(), body, re.S)
+                    self.assertEqual(len(blocks), 1)
+                    self.assertEqual(blocks[0], self.call('/' + name)[2])
+                    digest = base64.b64encode(hashlib.sha256(blocks[0]).digest()).decode()
+                    self.assertIn(f"{tag}-src 'sha256-{digest}'", policy)
 
     def test_home_copies_node_links_and_uses_cache_only_for_assets(self):
         status, headers, _ = self.call('/style.css?v=' + web_views.VERSION)
