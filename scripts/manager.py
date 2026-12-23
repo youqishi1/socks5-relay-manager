@@ -328,7 +328,6 @@ class Systemd:
         self.call(action, unit)
 
     def apply(self, port, row):
-        from entrance_profiles import udp_only
         access_unit = 'socks-access@' + str(port) + '.service'
         has_access_unit = Path('/etc/systemd/system/socks-access@.service').exists()
         if has_access_unit:
@@ -345,6 +344,7 @@ class Systemd:
             else:
                 raise Error('服务启动失败或端口未监听。')
             if row.get('access') and not row.get('shared'):
+                from entrance_profiles import udp_only
                 self.call('enable', access_unit)
                 self.start(access_unit, 'restart')
                 deadline = time.monotonic() + 8
@@ -1377,11 +1377,11 @@ def select_row(manager):
 
 
 def show_rows(manager):
-    from entrance_profiles import udp_only
     rows = manager.rows(with_note=True)
     shared = [r for r in rows if r['enabled'] and r.get('shared')]
     group_active, ready = False, set()
     if shared:
+        from entrance_profiles import udp_only
         from shared_access import UNIT
         ports = [(r['access']['port'], udp_only(r['access'])) for r in shared]
         ports.extend((r['port'], False) for r in shared if r.get('lite'))
@@ -1395,7 +1395,7 @@ def show_rows(manager):
               + ' | 服务 ' + ('运行中' if active and row['enabled'] else '未运行')
               + ' | 监听 ' + ('是' if bound else '否') + note)
         if row.get('access'):
-            from entrance_profiles import PROFILES, profile
+            from entrance_profiles import PROFILES, profile, udp_only
             from shared_access import MODES, topology, unit_for
             front = row['access']['port']
             chosen = profile(row['access'])
@@ -1644,7 +1644,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
+            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
