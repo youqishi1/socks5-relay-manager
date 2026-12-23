@@ -328,6 +328,7 @@ class Systemd:
         self.call(action, unit)
 
     def apply(self, port, row):
+        from entrance_profiles import udp_only
         access_unit = 'socks-access@' + str(port) + '.service'
         has_access_unit = Path('/etc/systemd/system/socks-access@.service').exists()
         if has_access_unit:
@@ -348,7 +349,7 @@ class Systemd:
                 self.start(access_unit, 'restart')
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
-                    if self.call('is-active', '--quiet', access_unit, required=False) and self.owns_listener(row['access']['port'], unit=access_unit, both=True, udp_only=row['access'].get('profile', 'compat') != 'compat'):
+                    if self.call('is-active', '--quiet', access_unit, required=False) and self.owns_listener(row['access']['port'], unit=access_unit, both=True, udp_only=udp_only(row['access'])):
                         return
                     time.sleep(0.1)
                 raise Error('双模式入口未正常启动。')
@@ -368,6 +369,7 @@ class Systemd:
             self.call('disable', *units)
 
     def refresh_certificate(self, port, row):
+        from entrance_profiles import udp_only
         if not row['enabled'] or row.get('shared'):
             return
         unit = f'socks-access@{port}.service'
@@ -375,7 +377,7 @@ class Systemd:
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if self.owns_listener(row['access']['port'], unit=unit, both=True,
-                                  udp_only=row['access'].get('profile', 'compat') != 'compat'):
+                                  udp_only=udp_only(row['access'])):
                 return
             time.sleep(0.1)
         raise Error('证书更新后独立入口未正常监听。')
@@ -706,7 +708,7 @@ class Manager:
 
     def prepare_shared(self, pointers):
         from access import AccessError
-        from entrance_profiles import profile
+        from entrance_profiles import udp_only
         from shared_access import render_group
         entries = self.shared_entries(pointers)
         if not entries:
@@ -725,7 +727,7 @@ class Manager:
                 raise Error('共享入口配置验证未完成。') from None
             if result.returncode:
                 raise Error('共享入口配置验证失败。')
-        ports = [(row['access']['port'], profile(row['access']) != 'compat') for row, _ in entries]
+        ports = [(row['access']['port'], udp_only(row['access'])) for row, _ in entries]
         ports.extend((row['port'], False) for row, _ in entries if row.get('lite'))
         return config, ports
 
@@ -1176,7 +1178,7 @@ def export_dual(manager, refresh=False, *, cached_only=False):
     for name, contents in files.items():
         atomic(directory / name, contents)
     # Revoke stale exported configurations when a protocol is switched off.
-    for name in ('v2rayn-tcp.json', 'v2rayn-tuic.json', 'v2rayn-hysteria2.json', 'HY2-普通链接.txt'):
+    for name in ('v2rayn-tcp.json', 'v2rayn-tuic.json', 'v2rayn-hysteria2.json', 'HY2-普通链接.txt', 'AnyTLS-普通链接.txt'):
         if name not in files:
             (directory / name).unlink(missing_ok=True)
     # Keep QR snapshots already requested by the user in sync with credentials
@@ -1194,15 +1196,16 @@ def export_dual(manager, refresh=False, *, cached_only=False):
         else:
             path.unlink()
     atomic(directory / '使用说明.txt', '\n'.join([
-        '加密 TCP + TUIC 使用说明',
+        '加密入口使用说明',
+        'AnyTLS 与 TUIC 共用证书。公共 CA 可直接复制 anytls://，自签证书请使用 v2rayN 内部链接或完整 YAML/JSON。',
         '通过 SSH/SFTP 下载本目录，配置含客户端凭据，勿公开或上传共享。',
         '节点名称包含实测 SOCKS5 出口 IP 和国家/地区。出口变化后，菜单 18 重新检测并导出。',
         'Clash Verge：导入本地 clash-dual.yaml 并启用；列表只包含当前开启的协议。',
-        '菜单 25 可关闭闲置 SS，选择仅 TUIC 或仅 Hysteria 2；切换后重新导入文件或链接。HY2 使用 v2rayn-hysteria2.json 或 HY2-普通链接.txt。',
+        '菜单 25 可切换 AnyTLS 或 SS，也可选择仅 TUIC 或仅 Hysteria 2；切换后重新导入文件或链接。HY2 使用 v2rayn-hysteria2.json 或 HY2-普通链接.txt。',
         'v2rayN：复制 v2rayN-一键导入.txt 的全部内容，从剪贴板导入两种模式。TUIC 使用保留证书的内部分享格式，需支持 ConfigVersion 4。',
         '旧版 v2rayN 不支持内部链接时，TUIC 添加自定义配置，选择 v2rayn-tuic.json，核心选择 sing-box 1.14.2 或兼容更新版，Socks 端口留空，再启用。',
         'TUIC-普通链接.txt 是常见 tuic:// 格式。使用本项目自签证书时，导入短链接还需在节点证书/Cert 字段粘贴对应 TUIC-端口-证书.pem 全文；不要关闭证书验证。',
-        'v2rayN 自定义配置的本地 SOCKS5 端口及账号密码见连接信息.txt。只有导入 ss:// 单节点时，本地端口沿用 v2rayN 设置。',
+        'v2rayN 自定义配置的本地 SOCKS5 端口及账号密码见连接信息.txt。导入单节点链接时，本地端口沿用 v2rayN 设置。',
         '同一套多端口配置只运行一个客户端，避免本机端口冲突。新增、删除或改密码后，菜单 18 重新导出并导入。',
         '自签模式通过配置内证书验证；MiSub/小火箭分发请先用菜单 22 配置域名证书，再使用普通 tuic:// 链接。私钥保留在 VPS，不包含在客户端文件中。',
         '公网入口同时需要允许对应 TCP 和 UDP 端口。云安全组由服务商控制；本程序不关闭防火墙或更改现有服务。',
@@ -1216,11 +1219,13 @@ def export_dual(manager, refresh=False, *, cached_only=False):
 
 def add_access(manager, row, shared):
     from access import AccessError, generate
+    from entrance_profiles import set_profile
     from certificates import new_material
     if not manager.access_binary.is_file():
         raise Error('双模式核心尚未安装，请先运行新版一键安装命令。')
     try:
-        row['access'] = generate(manager.rows(), row['port'], new_material(manager))
+        front = generate(manager.rows(), row['port'], new_material(manager))
+        row['access'] = set_profile(front, 'anytls')
     except AccessError as exc:
         raise Error(str(exc)) from None
     if shared:
@@ -1268,13 +1273,15 @@ def show_connection(row, manager=None, locations=None):
         if not address:
             raise Error('尚未识别 VPS 公网地址，请设置后重新查看。')
         front = row['access']
-        from entrance_profiles import PROFILES, profile
+        from entrance_profiles import PROFILES, profile, udp_only
         print('\n加密入口：' + address + ':' + str(front['port']) + '（' + PROFILES[profile(front)] + '）')
         print('内部中转编号：' + str(row['port']) + '；状态：' + ('启用' if row['enabled'] else '停用')
               + '；运行方式：' + MODES[topology(row)])
         print('本机账号：' + row['client_user'] + '；本机密码：' + row['client_password'])
         if profile(front) == 'compat':
             print('SS 方法：' + METHOD + '\nSS 密钥：' + front['ss_password'])
+        elif profile(front) == 'anytls':
+            print('AnyTLS 密码：' + front['anytls_password'])
         if profile(front) != 'hysteria2-only':
             print('TUIC UUID：' + front['uuid'] + '\nTUIC 密码：' + front['tuic_password'])
         else:
@@ -1283,7 +1290,7 @@ def show_connection(row, manager=None, locations=None):
             if manager is not None and locations is None:
                 locations = manager.exit_locations([row])
             print(configs([row], address, locations)['连接信息.txt'])
-        print('请允许云安全组/防火墙中的 ' + str(front['port']) + ('/TCP 和 ' + str(front['port']) if profile(front) == 'compat' else '') + '/UDP；不要开放内部中转端口。')
+        print('请允许云安全组/防火墙中的 ' + str(front['port']) + ('/TCP 和 ' + str(front['port']) if not udp_only(front) else '') + '/UDP；不要开放内部中转端口。')
         return
     # Detect local public IPv4 without any direct external HTTP/IP probe.
     address = vps_address(row)
@@ -1370,12 +1377,13 @@ def select_row(manager):
 
 
 def show_rows(manager):
+    from entrance_profiles import udp_only
     rows = manager.rows(with_note=True)
     shared = [r for r in rows if r['enabled'] and r.get('shared')]
     group_active, ready = False, set()
     if shared:
         from shared_access import UNIT
-        ports = [(r['access']['port'], r['access'].get('profile', 'compat') != 'compat') for r in shared]
+        ports = [(r['access']['port'], udp_only(r['access'])) for r in shared]
         ports.extend((r['port'], False) for r in shared if r.get('lite'))
         group_active, ready = manager.backend.shared_status(UNIT, ports)
     for i, row in enumerate(rows, 1):
@@ -1397,9 +1405,9 @@ def show_rows(manager):
             else:
                 unit = unit_for(row)
                 active = row['enabled'] and manager.backend.call('is-active', '--quiet', unit, required=False)
-                owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=chosen != 'compat')
+                owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=udp_only(row['access']))
             layout = MODES[topology(row)]
-            print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + layout + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if chosen == 'compat' else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
+            print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + layout + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if not udp_only(row['access']) else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
             print('   TUIC 证书：' + ('公共 CA | 域名 ' + row['access']['server_name'] if row['access'].get('certificate_trust') == 'system' else '自签 | MiSub 分发请配置菜单 22'))
         else:
             print('   允许来源：' + ','.join(row['sources']) + ' | 绑定地址：' + row['bind'])
@@ -1636,7 +1644,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加加密 TCP + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用加密 TCP + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 调整公网入口（关闭 SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
+            print('1. 一键添加AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
@@ -1728,7 +1736,7 @@ def menu(manager):
                     row = select_row(manager)
                     if row.get('shared') and row['enabled']:
                         print('更改协议会重启共享入口，组内连接可能短暂断开。')
-                    print('1. 仅 TUIC（关闭 SS TCP 监听）\n2. 仅 Hysteria 2（HTTP/3，需要公共 CA 域名证书）\n3. SS + TUIC（原兼容模式）\n0. 返回')
+                    print('1. 仅 TUIC（关闭 TCP 监听）\n2. 仅 Hysteria 2（HTTP/3，需要公共 CA 域名证书）\n3. SS + TUIC（原兼容模式）\n4. AnyTLS + TUIC（替换 SS，需重新导入 TCP 链接）\n0. 返回')
                     choice = ask('选择入口模式')
                     if choice == '0':
                         continue
@@ -1736,7 +1744,10 @@ def menu(manager):
                         changed = configure(manager, row, choice)
                     except AccessError as exc:
                         raise Error(str(exc)) from None
-                    export_dual(manager)
+                    if changed['enabled']:
+                        export_dual(manager, cached_only=True)
+                        saved = manager.row(row['port'], with_note=True)
+                        show_connection(saved, manager, manager.exit_locations([saved], cached_only=True))
                     print('当前入口：' + PROFILES[profile(changed['access'])] + '；已停用协议的旧链接不再有效，请重新导入。')
                     print('只调整此节点的协议，不修改 SSH、防火墙、DNS 或其他服务；不能恢复已阻断的 IP，也不能保证不会被识别。')
                 elif option == '22':
@@ -1772,7 +1783,7 @@ def menu(manager):
                             for line in lines:
                                 # Defense in depth for older imported logs.
                                 for secret in (row['upstream_password'], row['client_password'], row['upstream_user'],
-                                               *([row['access']['tuic_password'], row['access']['ss_password'], row['access'].get('hy2_password', '')] if row.get('access') else [])):
+                                               *([row['access']['tuic_password'], row['access']['ss_password'], row['access'].get('hy2_password', ''), row['access'].get('anytls_password', '')] if row.get('access') else [])):
                                     if secret:
                                         line = line.replace(secret, '********')
                                 print(line)

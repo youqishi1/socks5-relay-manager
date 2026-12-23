@@ -58,6 +58,7 @@ function updateDeleteSelection() {
   selectVisible.textContent = selected.length && visible.length === selected.length ? '取消全选' : '全选当前';
   const allowed = {
     delete: true,
+    anytls: checked.every(({ protocol }) => protocol === 'compat'),
     lite: checked.every(({ mode }) => mode === 'shared' || mode === 'independent'),
     revert: checked.every(({ mode }) => mode === 'lite'),
     pause: checked.every(({ toggle }) => toggle === 'pause'),

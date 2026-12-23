@@ -144,21 +144,21 @@ def run(manager, rows, error_type=None):
         print('上游出口：失败；' + str(exc))
     front = row.get('access')
     if not front:
-        print('此条目没有 SS/TUIC 加密入口，可选 19 启用双模式。')
+        print('此条目没有加密入口，可选 19 启用双模式。')
         return
     port = front['port']
-    from entrance_profiles import modes, PROFILES, profile
+    from entrance_profiles import modes, PROFILES, profile, udp_only
     from shared_access import unit_for
     enabled_modes = modes(front)
     print('公网入口：' + str(port) + '；' + PROFILES[profile(front)])
     unit = unit_for(row)
-    print('入口监听归属：' + ('正常' if manager.backend.owns_listener(port, unit=unit, both=True, udp_only=profile(front) != 'compat') else '异常或端口被其他进程占用'))
+    print('入口监听归属：' + ('正常' if manager.backend.owns_listener(port, unit=unit, both=True, udp_only=udp_only(front)) else '异常或端口被其他进程占用'))
     certificate(front)
     firewall(port)
     passed = []
     if upstream_ok:
         for mode in enabled_modes:
-            label = {'tcp': 'SS', 'tuic': 'TUIC', 'hysteria2': 'Hysteria 2'}[mode]
+            label = {'tcp': 'AnyTLS' if profile(front) == 'anytls' else 'SS', 'tuic': 'TUIC', 'hysteria2': 'Hysteria 2'}[mode]
             print('正在检测 VPS 回环 ' + label + ' → 上游，保持证书验证开启...')
             try:
                 _, duration = local_entrance(manager, row, mode)
@@ -167,7 +167,7 @@ def run(manager, rows, error_type=None):
             except Exception:
                 print(label + ' 回环连接：失败；请检查入口配置、证书/SNI、核心和服务状态。')
     else:
-        print('上游未通过，暂不重复探测 SS/TUIC；先修复 SOCKS5 地址、账密或上游线路。')
+        print('上游未通过，暂不重复探测加密入口；先修复 SOCKS5 地址、账密或上游线路。')
     if len(passed) == len(enabled_modes):
         print('\nVPS 内部已启用入口均通过。若青岛客户端仍不通，重点检查公网 TCP/UDP 放行、云安全组和客户端导入配置。')
     print('若 SSH 也直连失败、经其他网络却成功，请比较本地直连/代理路径，并在服务商控制台核对防火墙；本工具不会把超时直接判定为被墙。')

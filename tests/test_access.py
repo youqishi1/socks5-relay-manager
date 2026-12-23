@@ -89,7 +89,7 @@ class DualProcesses(relay.Processes):
             while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise m.Error('双模式真实进程未能启动')
-                if (row['access'].get('profile', 'compat') != 'compat' and time.monotonic() > deadline - 5.7) or m.listening(row['access']['port'], '127.0.0.1'):
+                if (row['access'].get('profile') in ('tuic-only', 'hysteria2-only') and time.monotonic() > deadline - 5.7) or m.listening(row['access']['port'], '127.0.0.1'):
                     return
                 time.sleep(.05)
             raise m.Error('双模式监听超时')
@@ -226,6 +226,7 @@ class DualChains(unittest.TestCase):
         row = self.manager.row(port)
         self.assertNotIn('note', self.manager.row(port, with_note=True))
         self.assertFalse(row.get('shared', False))
+        self.assertEqual(row['access']['profile'], 'anytls')
         self.assertEqual(self.manager.verify(row)[0], '127.0.0.4')
         self.assertEqual(row['bind'], '127.0.0.1')
         self.assertIn(row['access']['tuic_password'], output.getvalue())
@@ -233,7 +234,13 @@ class DualChains(unittest.TestCase):
         self.assertIn('运行方式：独立', output.getvalue())
         for saved in self.manager.rows():
             self.assertIn(saved['client_password'], output.getvalue())
-            self.assertIn(saved['access']['ss_password'], output.getvalue())
+            front = saved['access']
+            if front.get('profile') == 'anytls':
+                self.assertIn(front['anytls_password'], output.getvalue())
+                self.assertIn('v2rayn://anytls/', output.getvalue())
+                self.assertNotIn(front['ss_password'], output.getvalue())
+            else:
+                self.assertIn(front['ss_password'], output.getvalue())
             self.assertIn(saved['access']['tuic_password'], output.getvalue())
         files = list((self.manager.root / 'exports' / 'dual').glob('*'))
         self.assertEqual(len(files), 7 + len(self.manager.rows()))

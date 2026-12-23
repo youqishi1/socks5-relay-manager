@@ -14,13 +14,14 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from access import AccessError, share_links, validate_export_address
 from manager import Error, OperationBusy, add_access, normalize_note, public_address, read_json, selected_ports, upstream_row, write_json
+from entrance_profiles import profile, set_profile
 from shared_access import MODES, switch
 from tuic_qr import build, png
 from web_assets import POLICY, STATIC
 import web_views as views
 
 
-BATCH = ('/delete', '/pause', '/resume', '/lite', '/revert')
+BATCH = ('/delete', '/pause', '/resume', '/lite', '/revert', '/anytls')
 PORT = 18765
 IDLE = 900
 LOCKOUT = 300
@@ -251,6 +252,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                     return self.response(200, views.delete_confirmation(rows, self.csrf, version, activity, target.path))
                 deleted = query.get('deleted', [''])[0]
                 notice = {'paused': '所选中转已暂停。', 'resumed': '所选中转已恢复。',
+                          'anytls': '已切换为 AnyTLS + TUIC。请复制新 AnyTLS 链接并重新导入。',
                           'lite': '已切换为极简模式，原链接可继续使用。', 'revert': '已还原原来的运行方式。'}.get(query.get('result', [''])[0], '')
                 return self.page('/', activity=activity, notice=notice,
                                  deleted=int(deleted) if re.fullmatch(r'[1-9][0-9]{0,3}', deleted) else 0)
@@ -264,6 +266,10 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def check_state(rows, action):
+        if action == '/anytls':
+            if any(not row.get('access') or profile(row['access']) != 'compat' for row in rows):
+                raise Error('请只选择 SS + TUIC 节点切换到 AnyTLS。')
+            return
         if action in ('/lite', '/revert'):
             if any(not row.get('access') or bool(row.get('lite')) != (action == '/revert') for row in rows):
                 raise Error('请选择共享或独立节点转为极简，或只选择极简节点还原。')
@@ -413,7 +419,10 @@ class AdminHandler(BaseHTTPRequestHandler):
                 else:
                     rows = [manager.row(port) for port in ports]
                     self.check_state(rows, path)
-                    if path in ('/lite', '/revert'):
+                    if path == '/anytls':
+                        manager.apply({r['port']: dict(r, access=set_profile(r['access'], 'anytls')) for r in rows})
+                        result = 'result=anytls'
+                    elif path in ('/lite', '/revert'):
                         manager.apply({row['port']: switch(row, path[1:]) for row in rows}, verify=path == '/lite')
                         result = 'result=' + path[1:]
                     else:
@@ -473,6 +482,9 @@ def save_node(manager, fields, previous=None):
         row['enabled'] = previous['enabled']
     if has_access:
         row = switch(row, mode)
+        selected = fields.get('protocol', profile(row['access']) if previous else 'anytls')
+        if selected != profile(row['access']):
+            row['access'] = set_profile(row['access'], selected)
     if row != previous:
         options = {'private_notes': {row['port']: True}} if note and fields.get('private_note') == '1' else {}
         manager.apply({row['port']: row}, notes={row['port']: note} if note else None, **options)

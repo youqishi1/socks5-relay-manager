@@ -77,7 +77,8 @@ def copy_buttons(row, links):
     if not links:
         return ''
     buttons = []
-    variants = [('ss', '复制 SS'), ('hy2', '复制 HY2')]
+    variants = [('ss', '复制 SS'), ('hy2', '复制 HY2'),
+                ('anytls', '复制 AnyTLS' if system_trust(row['access']) else '复制 AnyTLS · v2rayN')]
     variants.append(('tuic', '复制 TUIC') if system_trust(row.get('access', {}))
                     else ('tuic_v2rayn', '复制 TUIC · v2rayN'))
     for key, caption in variants:
@@ -116,7 +117,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
                   if row['enabled'] else '')
         note = row.get('note', '')
         idle = observation and observation['connections'] == 0
-        entries.append(f'''<tr data-toggle="{toggle}" data-mode="{mode_for(row) if row.get('access') else 'raw'}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
+        entries.append(f'''<tr data-protocol="{profile(front) if front else 'raw'}" data-toggle="{toggle}" data-mode="{mode_for(row) if row.get('access') else 'raw'}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
 <td data-label="中转"><a class="entry" href="/nodes/{port}">{port}</a>
 <small>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</small>
 <span class="node-note" data-node-note{'' if note else ' hidden'}>{text(note)}</span>
@@ -157,6 +158,7 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
 {hidden("ports", "")}{hidden("activity", "1" if activity is not None else "")}
 <span id="delete-count" role="status">已选 0 条</span>
 <button class="subtle" type="button" id="select-visible">全选当前</button>
+<button class="secondary" type="submit" formaction="/anytls" disabled>SS 转 AnyTLS</button>
 <button class="secondary" type="submit" formaction="/lite" disabled>转为极简</button>
 <button class="secondary" type="submit" formaction="/revert" disabled>还原模式</button>
 <button class="secondary" type="submit" formaction="/pause" disabled>批量暂停</button>
@@ -189,6 +191,8 @@ def delete_confirmation(rows, csrf, version, activity, action='/delete'):
     back = '/?activity=1' if activity else '/'
     ports = ','.join(str(row['port']) for row in rows)
     def transition(row):
+        if action == '/anytls':
+            return topology(row) + ' · SS → AnyTLS'
         if action == '/revert':
             return topology(row) + ' → ' + MODES[row['previous_mode']]
         return topology(row) + (' → 极简' if action == '/lite' else '')
@@ -199,6 +203,7 @@ def delete_confirmation(rows, csrf, version, activity, action='/delete'):
         for row in rows
     )
     verb, hint = {
+        '/anytls': ('切换到 AnyTLS', '旧 SS 链接将失效，请重新导入 AnyTLS 链接。TUIC 链接、端口、上游和暂停状态保持不变。'),
         '/lite': ('转为极简', '共用一个 sing-box 连接各自上游，停用所选节点的 3proxy。保留原链接和暂停状态，可随时还原。'),
         '/revert': ('还原模式', '按下方列表恢复各自的运行方式，保留当前上游、原链接和暂停状态。'),
         '/delete': ('删除', '删除后，以下节点的连接和分享链接将失效。'),
@@ -236,7 +241,14 @@ def edit(row, csrf, error='', *, draft=None):
     if not row or row.get('access'):
         options = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{name}</option>'
                           for key, name in (('shared', '共享 sing-box'), ('independent', '独立 sing-box'), ('lite', '极简 sing-box')))
-        mode = f'''<label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
+        selected_protocol = profile(row['access']) if row else 'anytls'
+        if draft.get('protocol') in PROFILES:
+            selected_protocol = draft['protocol']
+        protocols = ''.join(f'<option value="{key}"{" selected" if key == selected_protocol else ""}>{name}</option>'
+                            for key, name in PROFILES.items())
+        mode = f'''<label for="protocol">入口协议</label><select id="protocol" name="protocol">{protocols}</select>
+<p class="muted field-note">AnyTLS 和 SS 共用同一个 TCP 端口，二选一。切换后请重新导入 TCP 链接，原 TUIC 链接可继续使用。仅 Hysteria 2 需要公共 CA 域名证书。</p>
+<label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
 <p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>'''
     helper = '留空保留当前上游。需替换时，粘贴新 SOCKS5 的完整信息。' if row else '支持 IP:端口:账号:密码 或 socks5:// 链接。'
     target = '/nodes/' + str(port) + '/edit' if row else '/add'
@@ -264,6 +276,7 @@ def detail(row, locations, shares, warning, csrf, checked=()):
     upstream = text(row['upstream_host']) + ':' + text(row['upstream_port'])
     fields = f'''<dl><div><dt>当前上游</dt><dd class="mono">{upstream}</dd></div>
 <div><dt>入口 / 模式</dt><dd>{text(front['port']) if front else '—'} / {topology(row)}</dd></div>
+<div><dt>入口协议</dt><dd>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</dd></div>
 <div><dt>配置状态</dt><dd>{'已启用' if row['enabled'] else '已停用'}</dd></div>
 <div><dt>实测出口</dt><dd>{text(exit_text(row, locations, checked))}</dd></div>
 {'<div><dt>备注</dt><dd>' + text(row['note']) + '</dd></div>' if row.get('note') else ''}</dl>
@@ -272,8 +285,9 @@ def detail(row, locations, shares, warning, csrf, checked=()):
 <div><dt>账号</dt><dd>{text(row['client_user'])}</dd></div>
 <div><dt>密码</dt><dd class="mono">{text(row['client_password'])}</dd></div></dl></details>'''
     links = []
-    quick = '\n'.join(shares[key] for key in ('ss', 'tuic_v2rayn', 'hy2') if key in shares)
+    quick = '\n'.join(shares[key] for key in ('ss', 'anytls', 'tuic_v2rayn', 'hy2') if key in shares)
     for index, (caption, value) in enumerate((('v2rayN 导入链接', quick),
+                                              ('AnyTLS 普通链接' if system_trust(front or {}) else 'AnyTLS · v2rayN（自签证书）', shares.get('anytls', '')),
                                               ('TUIC 普通链接', shares.get('tuic', '')),
                                               ('Hysteria 2 普通链接', shares.get('hy2', '')))):
         if value:

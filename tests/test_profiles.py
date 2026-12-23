@@ -1,4 +1,4 @@
-"""Real UDP-only entrances, authenticated fixed exits and certificate verification."""
+"""Real TCP and UDP entrances, authenticated fixed exits and certificate verification."""
 import asyncio
 import copy
 import contextlib
@@ -29,6 +29,29 @@ class Policy(unittest.TestCase):
                       {'profile': 'hysteria2-only', 'certificate_trust': 'system', 'hy2_password': 'short'}):
             with self.assertRaises(access.AccessError):
                 profiles.validate_profile(front)
+
+    def test_anytls_links_and_legacy_data(self):
+        from urllib.parse import urlsplit, parse_qs, unquote
+        import base64
+        front = access.generate([], 20001)
+        self.assertEqual(profiles.profile(front), 'compat')
+        with self.assertRaises(access.AccessError):
+            profiles.validate_profile(dict(front, profile='anytls', anytls_password='short'))
+        changed = profiles.set_profile(front, 'anytls')
+        internal = access.anytls_link(changed, '203.0.113.1', 'test')
+        raw = json.loads(base64.urlsafe_b64decode(internal.split('/')[-1] + '==='))
+        self.assertEqual((raw['ConfigType'], raw['Cert'], raw['AllowInsecure']), (11, front['certificate'], 'false'))
+        changed.update(server_name='relay.example.test', certificate_trust='system')
+        row = dict(access=changed, port=20001, enabled=True, note='private', private_note=True,
+                   client_user='client', client_password='local')
+        files = access.configs([row], '203.0.113.1')
+        link = urlsplit(files['AnyTLS-普通链接.txt'].strip())
+        self.assertEqual((link.scheme, link.hostname, link.port), ('anytls', '203.0.113.1', front['port']))
+        self.assertEqual(unquote(link.username), changed['anytls_password'])
+        self.assertEqual(parse_qs(link.query)['sni'], ['relay.example.test'])
+        self.assertNotIn('private', unquote(link.fragment))
+        self.assertFalse(profiles.udp_only(changed))
+        self.assertNotIn('anytls_password', profiles.set_profile(changed, 'tuic-only'))
 
     def test_refused_self_signed_change_does_not_restart_or_write(self):
         manager = Mock()
@@ -82,6 +105,8 @@ class Entrances(unittest.TestCase):
         node['server'] = '127.0.0.1'
         if bad_password:
             node['password'] = 'wrong-fixture-password'
+        if kind == 'sing' and mode == 'tcp' and bad_certificate:
+            node['tls']['server_name'] = 'wrong.example.org'
         if kind == 'sing' and mode == 'hysteria2':
             node['tls']['certificate'] = self.row['access']['certificate'].splitlines()
             if bad_certificate:
@@ -106,6 +131,34 @@ class Entrances(unittest.TestCase):
 
     def query(self, port):
         return m.health('127.0.0.1', port, self.row['client_user'], self.row['client_password'], self.manager.ip_url)[0]
+
+    def test_anytls_with_tuic_and_restore_ss(self):
+        old = copy.deepcopy(self.row['access'])
+        self.choose('4')
+        front = self.row['access']
+        self.assertEqual(front['port'], old['port'])
+        self.assertEqual(front['tuic_password'], old['tuic_password'])
+        self.assertNotEqual(front['anytls_password'], front['tuic_password'])
+        self.assertFalse(profiles.udp_only(front))
+        files = access.configs([self.row], '203.0.113.1')
+        self.assertNotIn('AnyTLS-普通链接.txt', files)
+        self.assertNotIn('ss://', files['v2rayN-一键导入.txt'])
+        self.assertTrue(files['v2rayN-一键导入.txt'].startswith('v2rayn://anytls/'))
+        for content in files.values():
+            self.assertNotIn(old['ss_password'], content)
+            self.assertNotIn(self.row['upstream_password'], content)
+            self.assertNotIn('PRIVATE KEY', content)
+        for kind in ('sing', 'mihomo'):
+            self.assertEqual(self.query(self.client(kind, 'tcp')), '127.0.0.2')
+        self.assertEqual(self.query(self.client('sing', 'tuic')), '127.0.0.2')
+        for bad_password, bad_certificate in ((True, False), (False, True)):
+            before = len(self.fixture.target.hits)
+            with self.assertRaises(m.Error):
+                self.query(self.client('sing', 'tcp', bad_password, bad_certificate))
+            self.assertEqual(len(self.fixture.target.hits), before)
+        self.choose('3')
+        self.assertEqual(self.row['access'], old)
+        self.assertEqual(self.query(self.client('sing', 'tcp')), '127.0.0.2')
 
     def test_tuic_only_closes_tcp_and_exports_no_ss(self):
         self.choose('1')

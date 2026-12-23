@@ -282,9 +282,14 @@ try:
     assert not manager.backend.owns_listener(dual['access']['port'], unit=dual_unit)
     assert local_entrance(manager, reduced, 'tuic')[0] == '127.0.0.2'
     with manager.lock():
-        configure(manager, reduced, '3')
+        changed = configure(manager, reduced, '4')
     assert manager.backend.owns_listener(dual['access']['port'], unit=dual_unit, both=True)
-    print('PASS: actual systemd UDP-only transition, TUIC query and SS listener restoration', flush=True)
+    assert local_entrance(manager, changed, 'tcp')[0] == '127.0.0.2'
+    assert local_entrance(manager, changed, 'tuic')[0] == '127.0.0.2'
+    with manager.lock():
+        configure(manager, changed, '3')
+    assert manager.backend.owns_listener(dual['access']['port'], unit=dual_unit, both=True)
+    print('PASS: actual systemd UDP-only transition, AnyTLS + TUIC queries and SS listener restoration', flush=True)
     for row in manager.rows():
         manager.backend.apply(row['port'], None)
     # New management process and state load, then systemd restart. This is not a VPS reboot.
@@ -329,6 +334,7 @@ try:
             m.menu(manager)
             paste.assert_called_once()
     other = manager.row(other_port)
+    assert other['access']['profile'] == 'anytls'
     assert other['shared'] is True
     assert manager.row(other_port, with_note=True)['note'] == '共享测试'
     assert '请输入 1、2、3 或 0' in display.getvalue() and '运行方式：共享' in display.getvalue()

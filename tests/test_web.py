@@ -215,6 +215,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('/add', dict(new, mode='shared'))[0], 303)
         self.assertEqual(len(self.instance.rows()), 2)
         self.assertTrue(self.instance.row(20002)['shared'])
+        self.assertEqual(self.instance.row(20002)['access']['profile'], 'anytls')
         self.assertEqual(self.instance.row(20002, with_note=True)['note'], '小王 <办公>')
         self.assertIn('小王 &lt;办公&gt;', self.call('/nodes/20002')[2].decode())
         self.assertEqual(self.call('/nodes/20001/detect', {'csrf': self.server.csrf})[0], 303)
@@ -380,6 +381,37 @@ class WebTests(unittest.TestCase):
         self.assertIn('证书已过期', page)
         self.assertIn('data-exit-ready="no"', page)
         self.assertIn('8.8.8.8', page)
+        self.assertEqual(self.instance.probes, 0)
+
+    def test_anytls_review_and_reversible_edit(self):
+        self.login()
+        ports = '20001,20002'
+        self.instance.data[20002] = dict(self.instance.row(20001), port=20002, shared=True, enabled=False,
+                                         access=dict(self.instance.row(20001)['access'], port=30002))
+        before = self.instance.row(20001)
+        self.assertIn('旧 SS 链接将失效', self.call('/anytls?ports=' + ports)[2].decode())
+        _, version = web_admin.delete_selection(self.instance, ports, '/anytls')
+        form = dict(csrf=self.server.csrf, ports=ports, version=version)
+        self.assertEqual(self.call('/anytls', dict(form, version='stale'))[0], 409)
+        self.assertEqual(self.call('/anytls', form)[0], 303)
+        self.assertEqual(self.call('/anytls?ports=' + ports)[0], 400)
+        self.assertEqual(self.instance.writes, 1)
+        self.assertFalse(self.instance.row(20002)['enabled'])
+        self.assertTrue(self.instance.row(20002)['shared'])
+        first, second = [r['access'] for r in self.instance.rows()]
+        self.assertNotEqual(first['anytls_password'], second['anytls_password'])
+        for key, value in before['access'].items():
+            self.assertEqual(first[key], value)
+        home = self.call('/')[2].decode()
+        self.assertIn('data-share="anytls://', home)
+        self.assertNotIn('data-share="ss://', home)
+        self.assertIn('AnyTLS 普通链接', self.call('/nodes/20001')[2].decode())
+        self.assertIn('<option value="anytls" selected>', self.call('/nodes/20001/edit')[2].decode())
+        edit = dict(csrf=self.server.csrf, mode=web_views.mode_for(before), protocol='invalid',
+                    version=web_views.node_version(self.instance.pointers()['20001']))
+        self.assertEqual(self.call('/nodes/20001/edit', edit)[0], 400)
+        self.assertEqual(self.call('/nodes/20001/edit', dict(edit, protocol='compat'))[0], 303)
+        self.assertEqual(self.instance.row(20001), before)
         self.assertEqual(self.instance.probes, 0)
 
     def test_lite_review_preserves_previous_layout_and_pause(self):

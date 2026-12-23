@@ -51,7 +51,7 @@ def system_trust(front):
 
 def validate(front):
     fields = {'port', 'ss_password', 'uuid', 'tuic_password', 'certificate', 'private_key', 'fingerprint'}
-    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password'} or (('server_name' in front) != ('certificate_trust' in front)):
+    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password', 'anytls_password'} or (('server_name' in front) != ('certificate_trust' in front)):
         raise AccessError('双模式入口配置字段无效。')
     from entrance_profiles import validate_profile
     validate_profile(front)
@@ -168,6 +168,22 @@ def v2rayn_link(front, address, label):
     return 'v2rayn://tuic/' + data
 
 
+def anytls_link(front, address, label):
+    from urllib.parse import quote, urlencode
+    if system_trust(front):
+        query = urlencode({'security': 'tls', 'sni': server_name(front), 'insecure': '0'})
+        return ('anytls://' + quote(front['anytls_password'], safe='') + '@' + address
+                + ':' + str(front['port']) + '?' + query + '#' + quote(label, safe=''))
+    # A portable URI cannot convey a private trust anchor. Use v2rayN's
+    # certificate-carrying format and the verified full client configs.
+    node = {'ConfigVersion': 4, 'ConfigType': 11, 'CoreType': 24, 'Remarks': label,
+            'Address': address, 'Port': front['port'], 'Password': front['anytls_password'],
+            'StreamSecurity': 'tls', 'AllowInsecure': 'false', 'Sni': server_name(front),
+            'Cert': front['certificate']}
+    data = json.dumps(node, ensure_ascii=False, separators=(',', ':')).encode()
+    return 'v2rayn://anytls/' + base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
 def tuic_link(front, address, label):
     """Common TUIC URI. Certificate trust is supplied separately, never disabled."""
     from urllib.parse import quote, urlencode
@@ -192,7 +208,9 @@ def share_links(row, address, locations=None):
     public = str(front['port'])
     server = '[' + address + ']' if ':' in address else address
     links = {}
-    if 'tcp' in allowed:
+    if front.get('profile') == 'anytls':
+        links['anytls'] = anytls_link(front, server, label(port, 'AnyTLS', locations, note))
+    elif 'tcp' in allowed:
         tag = quote(label(port, 'TCP', locations, note), safe='')
         links['ss'] = ('ss://' + METHOD + ':' + quote(front['ss_password'], safe='') + '@'
                        + server + ':' + public + '#' + tag)
