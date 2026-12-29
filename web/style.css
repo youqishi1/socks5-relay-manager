@@ -115,7 +115,14 @@ dd { margin: 4px 0 0; font-weight: 620; overflow-wrap: anywhere; }
 .qr h1 + p { margin-top: 10px; overflow-wrap: anywhere; }
 .qr-image { display: block; max-width: 100%; height: auto; margin: 18px auto; image-rendering: pixelated; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-@media (max-width: 760px) {
+@media (min-width: 961px) {
+  th { white-space: nowrap; }
+  td[data-label="当前上游"] { min-width: 164px; }
+  td[data-label="实测出口"] { min-width: 264px; }
+  td[data-label="中转"] { min-width: 124px; }
+  .row-actions { max-width: 325px; }
+}
+@media (max-width: 960px) {
   .bar, main { padding-inline: 16px; }
   main { margin-top: 24px; }
   table, tbody, tr, td { display: block; }
@@ -156,3 +163,11 @@ tr[data-toggle="resume"] .state { color: var(--error-ink); font-weight: 700; }
 }
 .note-editor .private { flex-basis: 100%; font-size: 13px; font-weight: 500; }
 .private input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; padding: 0; }
+
+.dns-tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 6px; }
+.dns-tools select { width: 158px; max-width: 100%; padding: 5px 6px; font-size: 13px; cursor: pointer; }
+.dns-tools button { min-height: 44px; padding-inline: 9px; font-size: 13px; }
+.dns-tools [data-pending] { border-color: var(--primary); }
+td [data-dns-result], td [data-dns-warning] { display: block; margin: 8px 0 0; max-width: 250px; overflow-wrap: anywhere; }
+td [data-dns-result] { color: var(--primary); font-weight: 650; }
+td [data-dns-warning] { color: var(--error-ink); }

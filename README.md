@@ -15,6 +15,14 @@ Ubuntu/Debian VPS 中文管理工具，并提供 CentOS 7 x86_64 / systemd 219 �
 
 **可选减少公网入口**：菜单 **25** 可选“仅 TUIC”（停止 TCP 监听）或“仅 Hysteria 2”（公共 CA 域名证书、HTTP/3 响应、独立随机密码），也可恢复原 SS + TUIC。切换后重新导入链接或配置；升级保留现有模式。加密与 HTTP/3 响应不能保证不被识别，也不能恢复已经无法直连的 IP。[实现参考、使用方法与连通性诊断](docs/NETWORK-EXPOSURE.md)。
 
+## 首页检测和切换 DNS
+
+v1.9.3 起，首页点「检测 DNS」按顺序检测当前筛选中已启用且支持本机连接的节点，可随时点「停止检测」结束后续任务。单条点「测 DNS」。下拉选择地区后点「切换」，切换后重新测。仅切换时重启对应入口，共享或极简组可能短暂断线。原生 SOCKS5 可检测，无法单独切换。
+
+- 仅点击检测时请求 [bash.ws 检测服务](https://github.com/macvk/dnsleaktest)。服务会看到 VPS 请求 IP、测试域名的解析器 IP 和可能的落地 IP，不发送节点账密、备注或日常访问域名。控制请求由 VPS 发出，只采用返回的 DNS 记录。一次采样可能看到多个国家，也可能查不到。结果不代表客户端本地或浏览器安全 DNS。
+- 跟随落地时，通过本机节点向落地发送随机域名，计时包含 SOCKS5 转发、远程解析和目标 TCP 建连。指定加密 DNS 时，通过本机节点连接同一个解析商，计时从发送 DoH 查询到收到响应，排除建连和 TLS 握手。两者不可直接比较，均不含本地到 VPS 的延迟。
+- 不轮询、不加常驻进程。每个网页服务一次只测一条，与出口检测互斥。成功缓存 120 秒，不完整结果缓存 20 秒，按节点和配置版本隔离。切换后旧结果自动失效。检测会产生少量网络请求，可能出现在最近使用记录中。
+
 ## 按节点设置目标 DNS
 
 v1.9.2 起，在网页「添加中转 / 修改 → 目标 DNS」或 `sb1` → **33** 选择。已有节点默认跟随落地。无需换链接或改 VPS 系统 DNS。保存会重启对应入口，共享组可能短暂断线。
@@ -42,7 +50,7 @@ v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.2/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.3/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。

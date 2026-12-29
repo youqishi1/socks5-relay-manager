@@ -99,6 +99,22 @@ def activity_status(value):
     return f'<small class="activity-now">{text(text_status)}</small><small>{text(recent_status)}</small>'
 
 
+def dns_controls(row):
+    port, front = row['port'], row.get('access')
+    active = row['enabled'] and row['bind'] in ('0.0.0.0', '127.0.0.1')
+    test = (f'<button type="button" class="small secondary" data-dns-test="/nodes/{port}/dns-test" '
+            f'aria-label="检测中转 {port} 的 DNS">测 DNS</button>') if active else ''
+    title = 'DNS · ' + text(dns_label(front).replace('（默认）', ''))
+    choice = f'<small>{title}</small>'
+    if front:
+        key = front.get('exit_dns', 'upstream')
+        choice = (f'<select aria-label="中转 {port} 目标 DNS" data-dns-choice="{key}" '
+                  f'data-set="/nodes/{port}/dns-set"><option value="{key}">{title}</option></select>')
+    return f'''<div class="dns-tools">{choice}{test}
+<button type="button" class="small" data-dns-apply hidden>切换</button></div>
+<small data-dns-warning hidden></small><small data-dns-result role="status" hidden></small>'''
+
+
 def index(rows, locations, csrf, address=None, warning='', checked=(), activity=None, deleted=0, notice='', pending=()):
     entries = []
     has_links = False
@@ -113,7 +129,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
         has_links = has_links or bool(copies)
-        dns = f'<small>DNS · {text(dns_label(front))}</small>' if front and front.get('exit_dns') else ''
+        dns = dns_controls(row)
         extra = (front or {}).get('socks5')
         if extra:
             entry_port += f'<small>SOCKS5 · {extra["port"]}</small>'
@@ -181,6 +197,15 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
     copy_all = '<button class="secondary" type="button" id="copy-list">复制当前列表链接</button>' if has_links else ''
     can_detect = any(row['enabled'] for row in rows)
     detect_all = '<button class="secondary" type="button" id="detect-missing">检测未测出口</button>' if can_detect else ''
+    dns_menu = ''
+    if rows:
+        options = ''.join(f'<option value="{key}">DNS · {text(name.replace("（默认）", ""))}</option>'
+                          for key, name in DNS_OPTIONS.items())
+        dns_menu = f'<template id="dns-options">{options}</template>'
+    if can_detect:
+        detect_all += '<button class="secondary" type="button" id="detect-dns">检测 DNS</button>'
+        dns_menu += ('<p class="muted activity-hint">检测 DNS 仅测当前列表，按节点串行查询 bash.ws，成功缓存 2 分钟。'
+                     '下拉可切换。跟随落地的耗时包含建连，指定 DNS 显示查询耗时。</p>')
     usage = ''
     usage_hint = ''
     if rows:
@@ -194,7 +219,7 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
 <textarea id="copy-fallback" rows="3" readonly aria-label="待复制的节点链接" hidden></textarea>''' if has_links else '')
     return page('中转列表', f'''<div class="heading"><div><h1>中转列表</h1><p class="muted" id="relay-count" aria-live="polite">{len(rows)} 条中转</p></div>
 <div class="buttons">{usage}{detect_all}{copy_all}{batch}<a class="button" href="/add"><span aria-hidden="true">＋</span> 添加中转</a></div></div>
-{alert(warning)}{deleted_message}{search}{batch_form}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
+{alert(warning)}{deleted_message}{search}{batch_form}{dns_menu}{detect_result}{copy_result}{usage_hint}{table}''', csrf)
 
 
 def delete_confirmation(rows, csrf, version, activity, action='/delete'):

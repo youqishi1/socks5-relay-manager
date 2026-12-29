@@ -16,6 +16,11 @@ const detectButtons = Array.from(document.querySelectorAll('[data-detect]'));
 const batchDelete = document.querySelector('#batch-delete');
 const deleteControls = document.querySelector('#delete-controls');
 const deleteChecks = Array.from(document.querySelectorAll('[data-delete-node]'));
+const dnsAll = document.querySelector('#detect-dns');
+const dnsTests = Array.from(document.querySelectorAll('[data-dns-test]'));
+const dnsChoices = Array.from(document.querySelectorAll('[data-dns-choice]'));
+let runningDns = false;
+let stopDns = false;
 let detecting = false;
 
 function missingRows() {
@@ -23,6 +28,15 @@ function missingRows() {
 }
 
 function updateDetectControls() {
+  if (dnsAll) {
+    dnsAll.disabled = runningDns ? stopDns : detecting || !dnsRows().length;
+    dnsAll.textContent = runningDns ? (stopDns ? '正在停止…' : '停止检测') : '检测 DNS';
+  }
+  dnsTests.forEach(button => { button.disabled = detecting; });
+  dnsChoices.forEach(choice => {
+    choice.disabled = detecting;
+    choice.parentElement.querySelector('[data-dns-apply]').disabled = detecting;
+  });
   detectButtons.forEach((button) => { button.disabled = detecting; });
   if (detectMissing) detectMissing.disabled = detecting || missingRows().length === 0;
 }
@@ -32,7 +46,8 @@ function applyFilters() {
   relayRows.forEach((row) => {
     const hasNote = !row.querySelector('[data-node-note]').hidden;
     row.hidden = (liteOnly.checked && row.dataset.mode !== 'lite') || (unassigned.checked && hasNote) || (idleOnly?.checked && row.dataset.idle !== 'yes') ||
-      (query && !row.textContent.toLowerCase().includes(query));
+      (query && !Array.from(row.querySelectorAll('.entry,.node-note,.mono,[data-exit-result],[data-dns-result],td:first-child small,.state,select option:checked'))
+        .some(item => item.textContent.toLowerCase().includes(query)));
   });
   const visible = relayRows.filter((row) => !row.hidden);
   filterEmpty.hidden = visible.length > 0;
@@ -126,7 +141,7 @@ async function postJson(path, fields, failure) {
     body: fields
   }).catch(() => { throw new Error('连接后台失败，请稍后重试。'); });
   const result = await response.json().catch(() => { throw new Error('后台响应异常，请刷新页面再试。'); });
-  if (!response.ok) throw new Error(result.error || failure);
+  if (!response.ok) throw Object.assign(new Error(result.error || failure), {status: response.status});
   return result;
 }
 
@@ -136,6 +151,115 @@ function updateRowLinks(row, links) {
     if (value) copy.dataset.share = value;
   });
 }
+
+function dnsRows() {
+  return dnsTests.filter(button => !button.closest('tr').hidden &&
+    !button.closest('tr').querySelector('[data-dns-choice][data-pending]'));
+}
+
+function dnsFields(row) {
+  return new URLSearchParams({csrf: relayTable.dataset.csrf,
+    version: row.querySelector('[data-note] [name="version"]').value});
+}
+
+async function runDns(buttons) {
+  if (detecting || !buttons.length) return;
+  detecting = true;
+  runningDns = true;
+  stopDns = false;
+  updateDetectControls();
+  let done = 0;
+  let failed = 0;
+  try {
+    for (const button of buttons) {
+      const row = button.closest('tr');
+      if (stopDns) break;
+      if (row.hidden) continue;
+      const output = row.querySelector('[data-dns-result]');
+      output.hidden = false;
+      output.textContent = '检测中…';
+      reportDetection('正在检测 DNS ' + (done + 1) + ' / ' + buttons.length);
+      try {
+        const result = await postJson(button.dataset.dnsTest, dnsFields(row), 'DNS 检测失败。');
+        output.textContent = result.text + (result.cached ? '（缓存）' : '');
+        if (!result.ok) failed++;
+      } catch (error) {
+        output.textContent = error.message;
+        failed++;
+        if (error.status !== 400) stopDns = true;
+      }
+      done++;
+    }
+    reportDetection((stopDns ? '已停止' : '检测完成') + '，已测 ' + done + ' 条，结果不完整 ' + failed + ' 条。');
+  } finally {
+    detecting = runningDns = false;
+    updateDetectControls();
+  }
+}
+
+if (dnsAll) dnsAll.addEventListener('click', () => {
+  if (runningDns) {
+    stopDns = true;
+    dnsAll.disabled = true;
+    dnsAll.textContent = '正在停止…';
+  } else {
+    runDns(dnsRows());
+  }
+});
+dnsTests.forEach(button => button.addEventListener('click', () => runDns([button])));
+
+dnsChoices.forEach(choice => {
+  const row = choice.closest('tr');
+  const test = row.querySelector('[data-dns-test]');
+  const apply = row.querySelector('[data-dns-apply]');
+  const warning = row.querySelector('[data-dns-warning]');
+  const output = row.querySelector('[data-dns-result]');
+  const paused = row.dataset.toggle === 'resume';
+  const version = row.querySelector('[data-note] [name="version"]');
+  choice.replaceChildren(document.querySelector('#dns-options').content.cloneNode(true));
+  choice.value = choice.dataset.dnsChoice;
+  function showPending() {
+    const pending = choice.value !== choice.dataset.dnsChoice;
+    choice.toggleAttribute('data-pending', pending);
+    if (test) test.hidden = pending;
+    apply.hidden = warning.hidden = !pending;
+    output.hidden = pending || !output.textContent;
+    warning.textContent = !pending ? '' : paused ? '恢复启用时验证。' :
+      row.dataset.mode === 'independent' ? '切换将短暂重启此入口。' : '切换将短暂重启整个共享组。';
+    if (dnsAll) updateDetectControls();
+  }
+  choice.addEventListener('change', showPending);
+  choice.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      choice.value = choice.dataset.dnsChoice;
+      showPending();
+    }
+  });
+  apply.addEventListener('click', async () => {
+    if (detecting || choice.value === choice.dataset.dnsChoice) return;
+    const fields = dnsFields(row);
+    fields.set('exit_dns', choice.value);
+    detecting = true;
+    updateDetectControls();
+    output.hidden = false;
+    output.textContent = '正在切换…';
+    try {
+      const result = await postJson(choice.dataset.set, fields, '切换失败，请刷新核对。');
+      version.value = result.version;
+      choice.dataset.dnsChoice = choice.value;
+      output.textContent = paused ? '已保存，启用时验证。' : '已切换，请重新检测。';
+      if (detectStatus) detectStatus.hidden = true;
+    } catch (error) {
+      output.textContent = error.message;
+      choice.value = choice.dataset.dnsChoice;
+    } finally {
+      detecting = false;
+      showPending();
+      updateDetectControls();
+      choice.focus();
+    }
+  });
+});
 
 async function checkExit(row) {
   const button = row.querySelector('[data-detect]');

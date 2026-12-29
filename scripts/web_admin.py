@@ -28,7 +28,7 @@ LOCKOUT = 300
 ATTEMPTS = 5
 PASSWORD_FILE = 'web-password.json'
 HOST = re.compile(r'(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?\Z', re.ASCII)
-NODE = re.compile(r'/nodes/(2[0-9]{4})(?:/(edit|qr|qr\.png|detect|note))?\Z', re.ASCII)
+NODE = re.compile(r'/nodes/(2[0-9]{4})(?:/(edit|qr|qr\.png|detect|note|dns-test|dns-set))?\Z', re.ASCII)
 EXIT_COOLDOWN = 60
 
 
@@ -75,6 +75,7 @@ class AdminServer(HTTPServer):
         self.next_login = 0
         self.auth_lock = threading.RLock()
         self.probe_lock = threading.Lock()
+        self.dns_cache = {}
         self.last_used = time.monotonic()
         self.domain, self.port = domain, port
         self.certificate_expiry = None
@@ -283,7 +284,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         match = NODE.fullmatch(path)
         if path == '/add':
             return self.response(200, views.edit(None, csrf))
-        if path != '/' and (not match or match.group(2) in ('detect', 'note')):
+        if path != '/' and (not match or match.group(2) in ('detect', 'note', 'dns-test', 'dns-set')):
             return self.error(404, '找不到此页面。', True)
         with manager.lock(wait=False, read_only=True):
             if path == '/':
@@ -404,6 +405,48 @@ class AdminHandler(BaseHTTPRequestHandler):
             return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
         return self.redirect('/nodes/' + str(port))
 
+    def dns_sample(self, port, fields):
+        manager = self.server.manager
+        if not self.server.probe_lock.acquire(blocking=False):
+            raise OperationBusy('已有检测正在进行，请稍后重试。')
+        try:
+            with manager.lock(wait=False, read_only=True):
+                pointer = manager.current_pointer(port)
+                if not pointer or fields.get('version') != views.node_version(pointer):
+                    raise OperationBusy('节点已改变，请刷新后重新检测。')
+                row = manager.row(port, pointer=pointer)
+                if not row['enabled']:
+                    raise Error('此中转已暂停。')
+                if row['bind'] not in ('0.0.0.0', '127.0.0.1'):
+                    raise Error('此入口没有本机回环监听。')
+                key = pointer.get('revision', fields['version'])
+                cached = self.server.dns_cache.get(port)
+                if cached and cached[0] == key and time.monotonic() < cached[1]:
+                    return dict(cached[2], cached=True)
+            from dns_probe import probe
+            result = probe(row)
+            with manager.lock(wait=False, read_only=True):
+                if manager.current_pointer(port) != pointer:
+                    raise OperationBusy('检测期间配置已改变，请刷新重试。')
+                lifetime = 120 if result['ok'] else 20
+                self.server.dns_cache[port] = (key, time.monotonic() + lifetime, result)
+            return result
+        finally:
+            self.server.probe_lock.release()
+
+    def dns_change(self, port, pointer, fields):
+        from exit_dns import change, label
+        manager = self.server.manager
+        row = manager.row(port, pointer=pointer)
+        if not row.get('access'):
+            raise Error('原生 SOCKS5 只能跟随落地。')
+        front = change(row['access'], fields.get('exit_dns'))
+        if front != row['access']:
+            manager.apply({port: dict(row, access=front)}, verify=False, access_only=True)
+            self.server.dns_cache.pop(port, None)
+        data = {'version': views.node_version(manager.current_pointer(port)), 'label': label(front)}
+        return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
+
     def update(self, path, fields):
         manager = self.server.manager
         if path == '/logout':
@@ -435,11 +478,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             return self.redirect('/?' + result + activity)
         match = NODE.fullmatch(path)
         action = match.group(2) if match else ''
-        if path != '/add' and action not in ('edit', 'detect', 'note'):
+        if path != '/add' and action not in ('edit', 'detect', 'note', 'dns-test', 'dns-set'):
             return self.error(404, '找不到此操作。', True)
         port = int(match.group(1)) if match else None
         if action == 'detect':
             return self.detect(port)
+        if action == 'dns-test':
+            result = self.dns_sample(port, fields)
+            return self.response(200, json.dumps(result, ensure_ascii=False), 'application/json; charset=utf-8')
         with manager.lock(wait=False):
             if port:
                 pointer = manager.current_pointer(port)
@@ -447,6 +493,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                     return self.error(404, '此中转已不存在。', True)
                 if fields.get('version') != views.node_version(pointer):
                     return self.error(409, '节点已改变，请刷新后重新操作。', True)
+            if action == 'dns-set':
+                return self.dns_change(port, pointer, fields)
             if action == 'note':
                 if 'note' not in fields:
                     raise Error('未收到备注，请重新提交。')

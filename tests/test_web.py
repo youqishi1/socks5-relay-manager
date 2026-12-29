@@ -272,6 +272,106 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/add')[0], 200)
         self.assertEqual(self.call('/add', {'csrf': self.server.csrf, 'upstream': UPSTREAM, 'mode': 'shared'})[0], 409)
 
+    def test_dashboard_dns_uses_active_snapshot_and_cooldown(self):
+        self.login()
+        probe, change = '/nodes/20001/dns-test', '/nodes/20001/dns-set'
+        form = dict(csrf=self.server.csrf, version=web_views.node_version(self.instance.pointers()['20001']))
+        accept = {'Accept': 'application/json'}
+        before = self.instance.row(20001)
+        with patch('dns_probe.probe', return_value={'ok': True, 'text': '巴西 · 查询 38 ms'}) as sample:
+            self.assertIn('id="detect-dns"', self.call('/')[2].decode())
+            self.assertEqual(self.call(probe)[0], 404)
+            self.assertEqual(self.call(change, dict(form, csrf='bad'), accept)[0], 403)
+            self.assertEqual(self.call(change, dict(form, exit_dns='bad'), accept)[0], 400)
+            self.assertEqual(self.call(change, dict(form, version='stale', exit_dns='near'), accept)[0], 409)
+            with self.server.probe_lock:
+                self.assertEqual(self.call(probe, form, accept)[0], 409)
+            sample.assert_not_called()
+            self.assertTrue(json.loads(self.call(probe, form, accept)[2])['ok'])
+            self.assertTrue(json.loads(self.call(probe, form, accept)[2])['cached'])
+            sample.assert_called_once()
+            self.assertEqual(self.instance.writes, 0)
+            self.assertEqual(self.call(change, dict(form, exit_dns='br-sao', upstream=UPSTREAM), accept)[0], 200)
+            after = self.instance.row(20001)
+            self.assertEqual(after, dict(before, access=dict(before['access'], exit_dns='br-sao')))
+            self.assertEqual(self.call(probe, form, accept)[0], 200)
+            self.assertEqual(sample.call_count, 2)
+            self.assertEqual(self.call(change, dict(form, exit_dns='upstream'), accept)[0], 200)
+            self.assertEqual(self.instance.row(20001), before)
+            self.instance.data[20001]['enabled'] = False
+            self.assertEqual(self.call(probe, form, accept)[0], 400)
+            self.instance.data[20001]['enabled'] = True
+            sample.side_effect = lambda row: self.instance.notes.update({20001: 'changed'}) or {'ok': False}
+            self.assertEqual(self.call(probe, form, accept)[0], 409)
+            self.assertNotIn(20001, self.server.dns_cache)
+
+    def test_dns_doh_via_local_proxy_with_tls(self):
+        import dns_probe as d
+        import ssl
+        import socket
+        import http.server
+        import struct
+        cert = test_certificates.CertificateTests
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert.root / 'cert.pem', cert.root / 'key.pem')
+        ca = ssl.create_default_context(cadata=cert.cert)
+        left, right = socket.socketpair()
+        left.settimeout(4)
+        right.settimeout(4)
+        seen = []
+
+        class Resolver(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                packet = self.rfile.read(int(self.headers['Content-Length']))
+                seen.append((self.path, packet[12:]))
+                payload = (struct.pack('!6H', 0, 0x8180, 1, 1, 0, 0) + packet[12:]
+                           + struct.pack('!HHHIH', 0xc00c, 1, 1, 30, 4) + b'\x7f\x00\x00\x01')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/dns-message')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        def socks():
+            with right:
+                seen.append(manager.recv(right, 3))
+                right.sendall(b'\x05\x02')
+                seen.append(manager.recv(right, 5))
+                right.sendall(b'\x01\x00')
+                seen.append(manager.recv(right, 10))
+                right.sendall(b'\x05\x00\x00\x01' + bytes(6))
+                with context.wrap_socket(right, server_side=True) as tls:
+                    Resolver(tls, ('127.0.0.1', 0), None)
+
+        row = dict(port=20001, bind='127.0.0.1', client_user='a', client_password='b', access={'exit_dns': 'br-sao'})
+        worker = threading.Thread(target=socks, daemon=True)
+        worker.start()
+        with patch.dict(d.ENDPOINTS, {'br-sao': ('test', '192.0.2.1', cert.domain)}), \
+                patch.object(ssl, 'create_default_context', return_value=ca), \
+                patch.object(socket, 'create_connection', return_value=left) as dial:
+            self.assertGreater(d.sample(row, b'1.a1234567.bash.ws'), 0)
+            dial.assert_called_once_with(('127.0.0.1', 20001), timeout=d.TIMEOUT)
+        worker.join(4)
+        self.assertEqual(seen, [b'\x05\x01\x02', b'\x01\x01a\x01b', b'\x05\x01\x00\x01\xc0\x00\x02\x01\x01\xbb',
+                                ('/dns-query', b'\x011\x08a1234567\x04bash\x02ws\x00\x00\x01\x00\x01')])
+
+    def test_dns_reports_observations_only(self):
+        import dns_probe as d
+        data = json.dumps([dict(type='ip', country='cn', ip='1.1.1.1'),
+                           dict(type='dns', country='br', ip='8.8.8.8'),
+                           dict(type='dns', country='us', ip='127.0.0.1')])
+        with patch.object(d, 'api', side_effect=[b'a0123456789', data, b'b0123456789', b'[]', b'../bad']), \
+                patch.object(d, 'sample', return_value=67) as sample:
+            row = {'access': {'exit_dns': 'us-nyc'}}
+            self.assertEqual(d.probe(row)['text'], '巴西 · 查询 67 ms')
+            sample.assert_called_once_with(row, b'1.a0123456789.bash.ws')
+            self.assertEqual(d.probe({})['text'], '国家未知 · 解析含建连 67 ms')
+            self.assertFalse(d.probe({})['ok'])
+            self.assertEqual(sample.call_count, 2)
+
     def test_home_detects_one_at_a_time_and_refreshes_links(self):
         accept = {'Accept': 'application/json'}
         self.assertEqual(self.call('/nodes/20001/detect', {'csrf': 'invalid'}, accept)[0], 401)
