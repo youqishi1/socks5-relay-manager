@@ -50,8 +50,6 @@ def attach(config, front, inbounds, outbound):
 
 
 def needs_test(row, previous):
-    if not (row.get('access') or {}).get('exit_dns'):
-        return False
     return (not previous or not previous['enabled']
             or (previous.get('access') or {}).get('exit_dns') != row['access']['exit_dns']
             or any(previous.get(k) != row.get(k) for k in

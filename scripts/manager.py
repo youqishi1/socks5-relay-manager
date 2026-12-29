@@ -802,10 +802,12 @@ class Manager:
                         raise Error('入口更新不能同时更改中转线路。')
                 else:
                     row['resolved_ip'] = resolve(row['upstream_host'])
-                from exit_dns import needs_test
-                test_dns = needs_test(row, previous)
-                if test_dns:
-                    verify_dns.append(row)
+                test_dns = False
+                if (row.get('access') or {}).get('exit_dns'):
+                    from exit_dns import needs_test
+                    test_dns = needs_test(row, previous)
+                    if test_dns:
+                        verify_dns.append(row)
                 if not row.get('lite'):
                     check_config(row, self.binary)
                 elif verify:

@@ -180,7 +180,7 @@ EOF
 fi
 echo '正在下载固定版本 v1.9.2 安装包...'
 relay_download 'https://github.com/youqishi1/socks5-relay-manager/releases/download/v1.9.2/socks5-relay-manager-v1.9.2-install.tar.gz' \
-    '90bd86b1f065f4b70ba54fac97b5cdf82bd603d649f1abdc7a195648e3e253a0' "$work/install.tar.gz"
+    '8ced4021dce61a7c2f4f3065f989aff4d87e23d8f66d896ec1f333272789d4ba' "$work/install.tar.gz"
 mkdir "$work/source"
 tar -xzf "$work/install.tar.gz" -C "$work/source"
 bash "$work/source/install.sh" --local
