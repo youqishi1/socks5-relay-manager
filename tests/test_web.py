@@ -383,6 +383,23 @@ class WebTests(unittest.TestCase):
         self.assertIn('8.8.8.8', page)
         self.assertEqual(self.instance.probes, 0)
 
+    def test_exit_dns_form(self):
+        self.login()
+        before = self.instance.row(20001)
+        edit = '/nodes/20001/edit'
+        form = dict(csrf=self.server.csrf, mode=web_views.mode_for(before),
+                    version=web_views.node_version(self.instance.pointers()['20001']))
+        self.assertIn('name="exit_dns"', self.call('/add')[2].decode())
+        self.assertEqual(self.call(edit, dict(form, exit_dns='http://localhost'))[0], 400)
+        self.assertEqual(self.instance.writes, 0)
+        self.assertEqual(self.call(edit, dict(form, exit_dns='br-sao'))[0], 303)
+        self.assertIn('DNS · 巴西', self.call('/')[2].decode())
+        self.assertIn('value="br-sao" selected', self.call(edit)[2].decode())
+        self.assertEqual(self.call(edit, form)[0], 303)
+        self.assertEqual(self.instance.row(20001)['access']['exit_dns'], 'br-sao')
+        self.assertEqual(self.call(edit, dict(form, exit_dns='upstream'))[0], 303)
+        self.assertEqual(self.instance.row(20001), before)
+
     def test_standalone_socks5_is_opt_in_and_separate(self):
         self.login()
         before = self.instance.row(20001)

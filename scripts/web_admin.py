@@ -488,6 +488,9 @@ def save_node(manager, fields, previous=None):
         selected = fields.get('protocol', profile(row['access']) if previous else 'anytls')
         if selected != profile(row['access']):
             row['access'] = set_profile(row['access'], selected)
+        if 'exit_dns' in fields:
+            import exit_dns
+            row['access'] = exit_dns.change(row['access'], fields['exit_dns'])
         if 'socks_form' in fields:
             from socks_entry import change
             if fields.get('socks_enable') not in (None, '1'):
@@ -497,7 +500,7 @@ def save_node(manager, fields, previous=None):
         options = {'private_notes': {row['port']: True}} if note and fields.get('private_note') == '1' else {}
         if (previous and has_access and previous.get('resolved_ip')
                 and dict(row, access=previous['access']) == previous
-                and previous['access'].get('socks5') != row['access'].get('socks5')):
+                and any(previous['access'].get(k) != row['access'].get(k) for k in ('socks5', 'exit_dns'))):
             # No upstream changes: allow revocation even when the exit is down.
             options.update(access_only=True, verify=False)
         manager.apply({row['port']: row}, notes={row['port']: note} if note else None, **options)

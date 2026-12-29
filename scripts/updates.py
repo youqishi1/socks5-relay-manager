@@ -188,6 +188,8 @@ def unpack(archive, folder, tag):
 def install(manager, item, app):
     app = Path(app)
     version = tuple(map(int, item['tag'][1:].split('.')))
+    if version < (1, 9, 2) and any('exit_dns' in (r.get('access') or {}) for r in manager.rows()):
+        raise UpdateError('旧版不支持按节点设置 DNS。请先用菜单 33 将相关节点恢复为跟随落地。')
     if version < (1, 9, 1) and any('socks5' in (r.get('access') or {}) for r in manager.rows()):
         raise UpdateError('所选旧版不支持额外 SOCKS5。请先用菜单 32 关闭独立 SOCKS5 入口。')
     if version < (1, 9, 0) and any('anytls_password' in (r.get('access') or {}) for r in manager.rows()):

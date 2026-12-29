@@ -51,10 +51,13 @@ def system_trust(front):
 
 def validate(front):
     fields = {'port', 'ss_password', 'uuid', 'tuic_password', 'certificate', 'private_key', 'fingerprint'}
-    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password', 'anytls_password', 'socks5'} or (('server_name' in front) != ('certificate_trust' in front)):
+    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password', 'anytls_password', 'socks5', 'exit_dns'} or (('server_name' in front) != ('certificate_trust' in front)):
         raise AccessError('双模式入口配置字段无效。')
     from entrance_profiles import validate_profile
     validate_profile(front)
+    if 'exit_dns' in front:
+        from exit_dns import validate as validate_dns
+        validate_dns(front['exit_dns'])
     if 'socks5' in front:
         from socks_entry import validate as validate_socks5
         validate_socks5(front['socks5'])
@@ -159,6 +162,9 @@ def render(row, directory):
         })
         config['outbounds'][0].update(server=row['resolved_ip'], server_port=row['upstream_port'],
                                       version='5', username=row['upstream_user'], password=row['upstream_password'])
+    if front.get('exit_dns') and not row.get('shared'):
+        from exit_dns import attach
+        attach(config, front, config['inbounds'], config['outbounds'][0])
     return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
 
 

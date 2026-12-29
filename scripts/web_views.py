@@ -8,6 +8,7 @@ from web_assets import CSS, ICON, JS
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
+from exit_dns import OPTIONS as DNS_OPTIONS, label as dns_label
 from socks_entry import links as socks_links
 from shared_access import MODES, topology as mode_for
 
@@ -112,6 +113,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
         has_links = has_links or bool(copies)
+        dns = f'<small>DNS · {text(dns_label(front))}</small>' if front and front.get('exit_dns') else ''
         extra = (front or {}).get('socks5')
         if extra:
             entry_port += f'<small>SOCKS5 · {extra["port"]}</small>'
@@ -139,7 +141,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
 </form></details><small class="note-status" data-note-status role="status" hidden></small></td>
 <td data-label="入口端口" class="mono">{entry_port}</td>
 <td data-label="当前上游" class="mono">{upstream}</td>
-<td data-label="实测出口"><span data-exit-result>{text(exit_text(row, locations, checked))}</span>{detect}</td>
+<td data-label="实测出口"><span data-exit-result>{text(exit_text(row, locations, checked))}</span>{detect}{dns}</td>
 <td data-label="模式 / 状态">{topology(row)}<small class="state">{status}</small>{observed}</td>
 <td class="actions" data-label="操作"><div class="buttons row-actions">{copies}{qr_link}<a class="button small secondary" href="/nodes/{port}/edit">修改</a>
 <a class="button small secondary" aria-label="{caption}中转 {port}" href="/{toggle}?ports={port}{activity_query}">{caption}</a>
@@ -254,6 +256,9 @@ def edit(row, csrf, error='', *, draft=None):
             selected_protocol = draft['protocol']
         protocols = ''.join(f'<option value="{key}"{" selected" if key == selected_protocol else ""}>{name}</option>'
                             for key, name in PROFILES.items())
+        dns = draft.get('exit_dns', (row['access'] if row else {}).get('exit_dns', 'upstream'))
+        dns_options = ''.join(f'<option value="{key}"{" selected" if key == dns else ""}>{text(name)}</option>'
+                              for key, name in DNS_OPTIONS.items())
         extra = (row['access'] if row else {}).get('socks5')
         enabled = draft.get('socks_enable') == '1' if 'socks_form' in draft else bool(extra)
         sources = draft.get('socks_sources', ', '.join(extra['sources']) if extra else '')
@@ -262,6 +267,9 @@ def edit(row, csrf, error='', *, draft=None):
 <p class="muted field-note">AnyTLS 和 SS 共用同一个 TCP 端口，二选一。切换后请重新导入 TCP 链接，原 TUIC 链接可继续使用。仅 Hysteria 2 需要公共 CA 域名证书。</p>
 <label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
 <p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>
+<label for="exit-dns">目标 DNS</label>
+<select id="exit-dns" name="exit_dns" aria-describedby="dns-help">{dns_options}</select>
+<p id="dns-help" class="muted field-note">地区选项通过本节点向 dnscry.pt 查询，就近选项用 Google。仅解析收到的域名（IPv4），客户端已解析的 IP 不受影响。启用时验证，失败自动回滚。</p>
 <details class="credentials socks-options"{' open' if enabled or extra else ''}>
 <summary>独立 SOCKS5 入口{extra_label}</summary>
 {hidden('socks_form', '1')}
@@ -299,6 +307,7 @@ def detail(row, locations, shares, warning, csrf, checked=()):
     fields = f'''<dl><div><dt>当前上游</dt><dd class="mono">{upstream}</dd></div>
 <div><dt>入口 / 模式</dt><dd>{text(front['port']) if front else '—'} / {topology(row)}</dd></div>
 <div><dt>入口协议</dt><dd>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</dd></div>
+<div><dt>目标 DNS</dt><dd>{text(dns_label(front))}</dd></div>
 <div><dt>配置状态</dt><dd>{'已启用' if row['enabled'] else '已停用'}</dd></div>
 <div><dt>实测出口</dt><dd>{text(exit_text(row, locations, checked))}</dd></div>
 {'<div><dt>备注</dt><dd>' + text(row['note']) + '</dd></div>' if row.get('note') else ''}</dl>

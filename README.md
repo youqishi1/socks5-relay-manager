@@ -15,6 +15,16 @@ Ubuntu/Debian VPS 中文管理工具，并提供 CentOS 7 x86_64 / systemd 219 �
 
 **可选减少公网入口**：菜单 **25** 可选“仅 TUIC”（停止 TCP 监听）或“仅 Hysteria 2”（公共 CA 域名证书、HTTP/3 响应、独立随机密码），也可恢复原 SS + TUIC。切换后重新导入链接或配置；升级保留现有模式。加密与 HTTP/3 响应不能保证不被识别，也不能恢复已经无法直连的 IP。[实现参考、使用方法与连通性诊断](docs/NETWORK-EXPOSURE.md)。
 
+## 按节点设置目标 DNS
+
+v1.9.2 起，在网页「添加中转 / 修改 → 目标 DNS」或 `sb1` → **33** 选择。已有节点默认跟随落地。无需换链接或改 VPS 系统 DNS。保存会重启对应入口，共享组可能短暂断线。
+
+- 巴西可选 [圣保罗](https://www.dnscry.pt/public-resolvers/sao01)，美国可选 [纽约](https://www.dnscry.pt/public-resolvers/nyc01) 或 [洛杉矶](https://www.dnscry.pt/public-resolvers/lax01)。就近选项使用 [Google Public DNS](https://developers.google.com/speed/public-dns/faq)，不限定国家。
+- 选定后，sing-box 通过本节点的 SOCKS5 落地访问所选 DoH 服务。解析商会收到域名和落地 IP。各节点分开缓存，每个进程共享 1024 条缓存额度，查询超时设为 4 秒，不开新端口、常驻进程或定时探测。首次查询可能增加延迟。
+- 更换解析商后通过本机加密入口实测一次出口，失败自动回滚。暂停的节点恢复时验证。运行中解析失败会导致域名连接失败，请换地区或恢复「跟随落地」。降级前也要先恢复默认。
+- 仅处理加密入口和菜单 **32** 附加入口收到的目标域名，指定 DNS 时仅查询 IPv4。菜单 **21** 原生中转不适用。v2rayN、Clash Verge、小火箭和 MiSub 订阅各有客户端解析设置，节点链接无法强制改变它们。SOCKS5 应使用远程解析（如 socks5h）。已解析的 IP 或浏览器自行发出的安全 DNS 查询不受此设置控制。
+- 首页显示的是配置的解析器。检测出口只验证出口 IP。请在实际设备选中节点后运行 DNS 泄漏测试，核对解析器所属国家。客户端设置、解析商转发和 IP 地区库均会影响结果。
+
 ## 给同一条中转增加 SOCKS5
 
 v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一条中转和上游，复用现有 sing-box，不增加常驻进程。原来的 2xxxx 本机端口仍只监听回环地址。无需重新导入原加密链接。
@@ -32,7 +42,7 @@ v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.1/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.2/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。

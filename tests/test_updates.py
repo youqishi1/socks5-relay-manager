@@ -157,6 +157,13 @@ class Updates(unittest.TestCase):
                 run.assert_not_called()
                 manager.backup.assert_not_called()
 
+    def test_dns_downgrade_needs_default(self):
+        manager = Mock()
+        manager.rows.return_value = [{'access': {'exit_dns': 'us-lax'}, 'enabled': False}]
+        with patch.object(u, 'download') as download, self.assertRaisesRegex(u.UpdateError, '菜单 33'):
+            u.install(manager, u.release(published('v1.9.1')), '.')
+        download.assert_not_called()
+
     def test_extra_socks5_downgrade_needs_closure(self):
         manager = Mock()
         manager.rows.return_value = [{'access': {'socks5': {}}, 'enabled': False}]

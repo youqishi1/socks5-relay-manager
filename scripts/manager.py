@@ -772,6 +772,7 @@ class Manager:
         retire = []
         release_loopback = False
         verify_after_start = []
+        verify_dns = []
         for port, row in changes.items():
             previous = self.row(port, old[str(port)]) if str(port) in old else None
             if row is not None and previous == row and port in notes:
@@ -801,13 +802,18 @@ class Manager:
                         raise Error('入口更新不能同时更改中转线路。')
                 else:
                     row['resolved_ip'] = resolve(row['upstream_host'])
+                from exit_dns import needs_test
+                test_dns = needs_test(row, previous)
+                if test_dns:
+                    verify_dns.append(row)
                 if not row.get('lite'):
                     check_config(row, self.binary)
                 elif verify:
                     if not previous or any(previous.get(k) != row[k] for k in
                             ('resolved_ip', 'upstream_port', 'upstream_user', 'upstream_password')):
                         socks_auth(row['resolved_ip'], row['upstream_port'], row['upstream_user'], row['upstream_password'])
-                    verify_after_start.append(row)
+                    if not test_dns:
+                        verify_after_start.append(row)
             pointer = {'revision': uuid.uuid4().hex}
             note = notes.get(port, old.get(str(port), {}).get('note'))
             if note:
@@ -895,6 +901,14 @@ class Manager:
                 self.start_shared(shared)
             for row in verify_after_start:
                 ip, _ = self.verify(row)
+                self.cache_verified(row, prepared[str(row['port'])], ip)
+            for row in verify_dns:
+                from diagnostics import local_entrance
+                from entrance_profiles import modes
+                try:
+                    ip, _ = local_entrance(self, row, modes(row['access'])[0])
+                except Exception:
+                    raise Error('所选 DNS 的入口、落地和出口联合验证失败。请检查线路或换一个 DNS。') from None
                 self.cache_verified(row, prepared[str(row['port'])], ip)
             (self.root / 'pending.json').unlink()
         except Exception as exc:
@@ -1284,6 +1298,31 @@ def show_socks5(row, address):
     print('请仅对允许的来源放行该 TCP 端口。不要开放内部 2xxxx 端口。')
 
 
+def configure_dns(manager, row):
+    from exit_dns import OPTIONS, change, label
+    if not row.get('access'):
+        raise Error('原生 SOCKS5 不经过 sing-box，请先用菜单 19 启用加密入口。')
+    print('当前目标 DNS：' + label(row['access']))
+    keys = {}
+    for index, (key, name) in enumerate(OPTIONS.items(), 1):
+        keys[str(index)] = key
+        print(f'{index}. {name}')
+    print('0. 返回\n地区 DNS 使用 dnscry.pt，就近使用 Google。服务商可见查询域名，仅处理收到的域名（IPv4）。')
+    choice = ask('选择目标 DNS', '0')
+    if choice == '0':
+        return
+    if choice not in keys:
+        raise Error('请选择列表中的编号。')
+    front = change(row['access'], keys[choice])
+    if front == row['access']:
+        print('设置未变。')
+        return
+    if row['enabled'] and not confirm('将重启本入口，共享组内连接也可能短暂中断。确认更改？'):
+        return
+    manager.apply({row['port']: dict(row, access=front)}, verify=False, access_only=True)
+    print('目标 DNS 已保存：' + label(front) + ('。' if row['enabled'] else '，将在启用时验证。'))
+
+
 def configure_socks5(manager, row):
     from access import AccessError
     from socks_entry import change
@@ -1457,6 +1496,9 @@ def show_rows(manager):
             from shared_access import MODES, topology, unit_for
             front = row['access']['port']
             chosen = profile(row['access'])
+            if row['access'].get('exit_dns'):
+                from exit_dns import label as dns_label
+                print('   目标 DNS：' + dns_label(row['access']))
             if row.get('shared'):
                 active = row['enabled'] and group_active
                 owns = active and front in ready
@@ -1707,7 +1749,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n32. 独立 SOCKS5 入口（开启 / 查看 / 改密 / 关闭）\n0. 退出')
+            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n32. 独立 SOCKS5 入口（开启 / 查看 / 改密 / 关闭）\n33. 按节点设置目标 DNS（巴西 / 美国 / 就近）\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
@@ -1793,6 +1835,8 @@ def menu(manager):
                         raise Error(str(exc)) from None
                     write_json(manager.root / 'public-address.json', {'address': address})
                     export_dual(manager)
+                elif option == '33':
+                    configure_dns(manager, select_row(manager))
                 elif option == '32':
                     configure_socks5(manager, select_row(manager))
                 elif option == '25':
@@ -1865,7 +1909,7 @@ def menu(manager):
                         manager.restore(backups[index - 1])
                         print('恢复完成，已验证发生配置变化的启用端口。')
                 else:
-                    print('无效选项，请输入 0–32。')
+                    print('无效选项，请输入 0–33。')
         except Error as exc:
             print('错误：' + str(exc))
             if (manager.root / 'pending.json').exists():

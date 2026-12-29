@@ -176,6 +176,98 @@ class DualChains(unittest.TestCase):
 
     def test_mihomo_tcp(self): self.chain('mihomo', 'tcp')
     def test_mihomo_tuic(self): self.chain('mihomo', 'tuic')
+    def test_dns_per_exit_cache_and_rollback(self):
+        import http.server
+        import socket
+        import ssl
+        import struct
+        import threading
+        import exit_dns
+        import shared_access
+        from test_certificates import CertificateTests as cert
+
+        queries = []
+
+        class Resolver(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                data = self.rfile.read(int(self.headers['Content-Length']))
+                question = data[12:data.index(b'\x00', 12) + 5]
+                queries.append((self.client_address[0], question))
+                ok = question == b'\x04exit\x07invalid\x00\x00\x01\x00\x01'
+                answer = data[:2] + struct.pack('!HHHHH', 0x8180 if ok else 0x8183, 1, int(ok), 0, 0) + question
+                if ok:
+                    answer += struct.pack('!HHHIH', 0xc00c, 1, 1, 60, 4) + socket.inet_aton('127.0.0.1')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/dns-message')
+                self.send_header('Content-Length', str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+        cert.setUpClass()
+        self.addCleanup(cert.tearDownClass)
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Resolver)
+        self.addCleanup(srv.server_close)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert.root / 'cert.pem', cert.root / 'key.pem')
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        build = exit_dns.server
+
+        def local_server(key, outbound):
+            item = build(key, outbound)
+            item.update(server='127.0.0.1', server_port=srv.server_port,
+                        tls={'enabled': True, 'server_name': cert.domain, 'certificate': cert.cert.splitlines()})
+            return item
+
+        local = patch.object(exit_dns, 'server', side_effect=local_server)
+        local.start()
+        self.addCleanup(local.stop)
+        port = self.rows[0]['port']
+        old = self.manager.row(port)
+        self.assertNotIn('dns', json.loads(a.render(old, self.root)))
+        changed = dict(old, access=exit_dns.change(old['access'], 'br-sao'))
+        self.manager.apply({port: changed}, verify=False)
+        self.assertEqual(queries[0][0], '127.0.0.2')
+        good_url = self.manager.ip_url
+        self.manager.ip_url = good_url.replace('exit.invalid', 'bad.invalid')
+        bad = dict(old, access=exit_dns.change(old['access'], 'us-nyc'))
+        with self.assertRaisesRegex(m.Error, '回滚.*DNS'):
+            self.manager.apply({port: bad}, verify=False)
+        self.assertEqual(self.manager.row(port), changed)
+        self.assertFalse((self.manager.root / 'pending.json').exists())
+        self.assertFalse(any(host == 'bad.invalid' for host, _ in self.fixture.upstreams[0].requests))
+        self.manager.ip_url = good_url
+        queries.clear()
+        entries = []
+        for row, upstream in zip(self.rows, self.fixture.upstreams):
+            port = row['port']
+            rev = self.manager.revision(port, m.read_json(self.manager.pointer_path(port)))
+            node = shared_access.switch(self.manager.row(port), 'lite')
+            node['access'] = exit_dns.change(node['access'], 'br-sao')
+            entries.append((node, rev))
+            self.backend.apply(port, None)
+            upstream.requests.clear()
+
+        config = json.loads(shared_access.render_group(entries))
+        for inbound in config['inbounds']:
+            inbound['listen'] = '127.0.0.1'
+        proc = self.launch('sing', config, 'localdns')
+        end = time.monotonic() + 6
+        while not m.listening(entries[0][0]['port'], '127.0.0.1'):
+            self.assertIsNone(proc.poll())
+            self.assertLess(time.monotonic(), end)
+            time.sleep(.05)
+        for idx in (0, 1, 0, 1):
+            self.assertEqual(self.manager.verify(entries[idx][0])[0], '127.0.0.' + str(idx + 2))
+            self.assertFalse(any(host == 'exit.invalid' for host, _ in self.fixture.upstreams[idx].requests))
+        self.assertEqual([source for source, _ in queries], ['127.0.0.2', '127.0.0.3'])
+
     def test_singbox_tcp(self): self.chain('sing', 'tcp')
     def test_singbox_tuic(self): self.chain('sing', 'tuic')
 

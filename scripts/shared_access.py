@@ -68,6 +68,9 @@ def render_group(entries):
         outbound['tag'] += suffix
         config['inbounds'].extend(inbounds)
         config['outbounds'].append(outbound)
+        if row['access'].get('exit_dns'):
+            from exit_dns import attach
+            attach(config, row['access'], inbounds, outbound)
         rules.append({'inbound': [inbound['tag'] for inbound in inbounds],
                       'action': 'route', 'outbound': outbound['tag']})
     rules.append({'action': 'reject'})
