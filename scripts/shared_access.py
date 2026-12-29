@@ -52,6 +52,13 @@ def render_group(entries):
         if public_port in ports:
             raise AccessError('共享组内有重复的公网端口，已取消。')
         ports.add(public_port)
+        if row['access'].get('socks5'):
+            from socks_entry import guard
+            extra = row['access']['socks5']['port']
+            if extra in ports:
+                raise AccessError('共享组内有重复的 SOCKS5 端口，已取消。')
+            ports.add(extra)
+            rules.append(guard(row, '-' + str(row['port'])))
         node = json.loads(render(row, directory))
         suffix = '-' + str(row['port'])
         inbounds = node['inbounds']

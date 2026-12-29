@@ -8,6 +8,7 @@ from web_assets import CSS, ICON, JS
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
+from socks_entry import links as socks_links
 from shared_access import MODES, topology as mode_for
 
 VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
@@ -111,6 +112,13 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
         has_links = has_links or bool(copies)
+        extra = (front or {}).get('socks5')
+        if extra:
+            entry_port += f'<small>SOCKS5 · {extra["port"]}</small>'
+            values = socks_links(row, address)
+            if values:
+                copies += (f'<button class="small secondary" type="button" data-socks-link="{text(values["url"])}" '
+                           'title="仅复制此节点的独立 SOCKS5 明文链接">复制 SOCKS5</button>')
         observation = (activity or {}).get(port)
         observed = activity_status(observation) if observation else ''
         detect = (f'<button type="button" class="small secondary" data-detect="/nodes/{port}/detect">检测</button>'
@@ -246,10 +254,24 @@ def edit(row, csrf, error='', *, draft=None):
             selected_protocol = draft['protocol']
         protocols = ''.join(f'<option value="{key}"{" selected" if key == selected_protocol else ""}>{name}</option>'
                             for key, name in PROFILES.items())
+        extra = (row['access'] if row else {}).get('socks5')
+        enabled = draft.get('socks_enable') == '1' if 'socks_form' in draft else bool(extra)
+        sources = draft.get('socks_sources', ', '.join(extra['sources']) if extra else '')
+        extra_label = f" · {extra['port']}/TCP" if extra else '（可选）'
         mode = f'''<label for="protocol">入口协议</label><select id="protocol" name="protocol">{protocols}</select>
 <p class="muted field-note">AnyTLS 和 SS 共用同一个 TCP 端口，二选一。切换后请重新导入 TCP 链接，原 TUIC 链接可继续使用。仅 Hysteria 2 需要公共 CA 域名证书。</p>
 <label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
-<p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>'''
+<p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>
+<details class="credentials socks-options"{' open' if enabled or extra else ''}>
+<summary>独立 SOCKS5 入口{extra_label}</summary>
+{hidden('socks_form', '1')}
+<label class="note-filter"><input type="checkbox" name="socks_enable" value="1"{' checked' if enabled else ''}>开启独立 SOCKS5</label>
+<p class="muted field-note">账密明文传输，仅在可信网络使用。另分配一个 TCP 端口和独立密码，保留加密链接。取消勾选并保存将作废此入口。</p>
+<label for="socks-sources">允许的来源 IPv4 或 CIDR</label>
+<input id="socks-sources" name="socks_sources" type="text" autocomplete="off" maxlength="512" value="{text(sources)}"
+ placeholder="例如 203.0.113.8" aria-describedby="socks-help">
+<p class="muted field-note" id="socks-help">开启时填写使用者连接 VPS 时的来源 IP，多个用逗号分隔。仅向这些来源放行分配的 TCP 端口。</p>
+</details>'''
     helper = '留空保留当前上游。需替换时，粘贴新 SOCKS5 的完整信息。' if row else '支持 IP:端口:账号:密码 或 socks5:// 链接。'
     target = '/nodes/' + str(port) + '/edit' if row else '/add'
     version = hidden('version', node_version(row.get('_pointer'))) if row else ''
@@ -284,12 +306,22 @@ def detail(row, locations, shares, warning, csrf, checked=()):
 <div><dt>监听地址</dt><dd class="mono">{text(row['bind'])}:{port}</dd></div>
 <div><dt>账号</dt><dd>{text(row['client_user'])}</dd></div>
 <div><dt>密码</dt><dd class="mono">{text(row['client_password'])}</dd></div></dl></details>'''
+    extra = (front or {}).get('socks5')
+    standalone = {}
+    if extra:
+        fields += (f'<p class="muted">独立 SOCKS5 · {extra["port"]}/TCP · 明文传输</p>'
+                   f'<p class="muted">允许来源 {text(", ".join(extra["sources"]))}。请仅对这些来源放行此端口。</p>')
+        # The detail view is reached after the same address validation as the encrypted links.
+        standalone = shares.get('standalone', {})
     links = []
     quick = '\n'.join(shares[key] for key in ('ss', 'anytls', 'tuic_v2rayn', 'hy2') if key in shares)
     for index, (caption, value) in enumerate((('v2rayN 导入链接', quick),
                                               ('AnyTLS 普通链接' if system_trust(front or {}) else 'AnyTLS · v2rayN（自签证书）', shares.get('anytls', '')),
                                               ('TUIC 普通链接', shares.get('tuic', '')),
-                                              ('Hysteria 2 普通链接', shares.get('hy2', '')))):
+                                              ('Hysteria 2 普通链接', shares.get('hy2', '')),
+                                              ('SOCKS5 链接（明文）', standalone.get('url', '')),
+                                              ('地址:端口:账号:密码', standalone.get('line', '')),
+                                              ('SOCKS5 · v2rayN', standalone.get('v2rayn', '')))):
         if value:
             field = 'copy-' + str(index)
             links.append(f'''<div class="link-area"><div class="link-title"><label for="{field}">{caption}</label>

@@ -188,6 +188,8 @@ def unpack(archive, folder, tag):
 def install(manager, item, app):
     app = Path(app)
     version = tuple(map(int, item['tag'][1:].split('.')))
+    if version < (1, 9, 1) and any('socks5' in (r.get('access') or {}) for r in manager.rows()):
+        raise UpdateError('所选旧版不支持额外 SOCKS5。请先用菜单 32 关闭独立 SOCKS5 入口。')
     if version < (1, 9, 0) and any('anytls_password' in (r.get('access') or {}) for r in manager.rows()):
         raise UpdateError('所选旧版不支持 AnyTLS。请先用菜单 25 将相关节点切回 SS + TUIC。')
     if version < (1, 8, 0) and any(r.get('lite') for r in manager.rows()):

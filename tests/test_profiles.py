@@ -53,6 +53,26 @@ class Policy(unittest.TestCase):
         self.assertFalse(profiles.udp_only(changed))
         self.assertNotIn('anytls_password', profiles.set_profile(changed, 'tuic-only'))
 
+    def test_socks5_policy(self):
+        import socks_entry as extra
+        front = access.generate([], 20001)
+        row = dict(port=20001, enabled=True, access=front)
+        for source in ('', '*', '0.0.0.0/0', '10.0.0.1/16', '::1', '192.0.2.3:443', '192.0.2.4,'):
+            with self.assertRaises(access.AccessError):
+                extra.change(Mock(), row, 'enable', source)
+        manager = Mock()
+        manager.rows.return_value = [dict(enabled=False, access={'socks5': {'port': 40001}})]
+        changed = extra.change(manager, row, 'enable', '192.0.2.8， 198.51.100.0/24')
+        self.assertNotIn('socks5', front)
+        entry = changed['access']['socks5']
+        self.assertNotEqual(entry['port'], 40001)
+        self.assertEqual(entry['sources'], ['192.0.2.8/32', '198.51.100.0/24'])
+        for field, value in [('port', 30001), ('password', ''), ('sources', ['*']), ('sources', [])]:
+            with self.assertRaises(access.AccessError):
+                access.validate(dict(front, socks5=dict(entry, **{field: value})))
+        self.assertEqual(extra.links(dict(changed, enabled=False), '203.0.113.1'), {})
+        self.assertEqual(extra.change(manager, changed, 'off'), row)
+
     def test_refused_self_signed_change_does_not_restart_or_write(self):
         manager = Mock()
         row = dict(port=20001, access={'certificate_trust': 'self-signed'})
@@ -131,6 +151,46 @@ class Entrances(unittest.TestCase):
 
     def query(self, port):
         return m.health('127.0.0.1', port, self.row['client_user'], self.row['client_password'], self.manager.ip_url)[0]
+
+    def test_extra_socks5_real_auth_acl_and_revocation(self):
+        import socks_entry as extra
+        import base64
+        original = self.choose('4')
+        changed = extra.change(self.manager, original, 'enable', '127.0.0.1')
+        self.manager.apply({changed['port']: changed})
+        entry = changed['access']['socks5']
+        user = extra.username(changed)
+        links = extra.links(changed, '203.0.113.1')
+        encoded = links['v2rayn'].split('@')[0].split('//')[1]
+        self.assertEqual(base64.urlsafe_b64decode(encoded + '===').decode(), user + ':' + entry['password'])
+        self.assertEqual(m.parse_upstream(links['url']), m.parse_upstream(links['line']))
+        self.assertNotIn(entry['password'], str(access.configs([changed], '203.0.113.1')))
+        self.assertEqual(access.configs([original], '203.0.113.1'), access.configs([changed], '203.0.113.1'))
+        def connect(password):
+            return m.health('127.0.0.1', entry['port'], user, password, self.manager.ip_url)[0]
+        self.assertEqual(connect(entry['password']), '127.0.0.2')
+        self.assertEqual(self.query(self.client('sing', 'tcp')), '127.0.0.2')
+        self.assertEqual(self.query(self.client('sing', 'tuic')), '127.0.0.2')
+        with socket.create_connection(('127.0.0.1', entry['port']), 3) as conn:
+            conn.sendall(b'\x05\x01\x00')
+            self.assertEqual(conn.recv(2), b'\x05\xff')
+        with self.assertRaises(m.Error):
+            connect('invalid')
+        rotated = extra.change(self.manager, changed, 'rotate')
+        self.manager.apply({changed['port']: rotated})
+        with self.assertRaises(m.Error):
+            connect(entry['password'])
+        password = rotated['access']['socks5']['password']
+        self.assertEqual(connect(password), '127.0.0.2')
+        denied = extra.change(self.manager, rotated, 'enable', '192.0.2.13')
+        self.manager.apply({changed['port']: denied})
+        hits = len(self.fixture.target.hits)
+        with self.assertRaises(m.Error):
+            connect(password)
+        self.assertEqual(len(self.fixture.target.hits), hits)
+        self.assertEqual(self.query(self.client('sing', 'tcp')), '127.0.0.2')
+        self.manager.apply({changed['port']: extra.change(self.manager, denied, 'off')})
+        self.assertFalse(m.listening(entry['port'], '127.0.0.1'))
 
     def test_anytls_with_tuic_and_restore_ss(self):
         old = copy.deepcopy(self.row['access'])

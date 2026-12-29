@@ -344,12 +344,11 @@ class Systemd:
             else:
                 raise Error('服务启动失败或端口未监听。')
             if row.get('access') and not row.get('shared'):
-                from entrance_profiles import udp_only
                 self.call('enable', access_unit)
                 self.start(access_unit, 'restart')
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
-                    if self.call('is-active', '--quiet', access_unit, required=False) and self.owns_listener(row['access']['port'], unit=access_unit, both=True, udp_only=udp_only(row['access'])):
+                    if self.call('is-active', '--quiet', access_unit, required=False) and self.access_ready(row['access'], access_unit):
                         return
                     time.sleep(0.1)
                 raise Error('双模式入口未正常启动。')
@@ -368,19 +367,22 @@ class Systemd:
             self.call('stop', *units)
             self.call('disable', *units)
 
-    def refresh_certificate(self, port, row):
+    def access_ready(self, front, unit):
         from entrance_profiles import udp_only
+        return (self.owns_listener(front['port'], unit=unit, both=True, udp_only=udp_only(front))
+                and ('socks5' not in front or self.owns_listener(front['socks5']['port'], unit=unit)))
+
+    def refresh_access(self, port, row):
         if not row['enabled'] or row.get('shared'):
             return
         unit = f'socks-access@{port}.service'
         self.start(unit, 'restart')
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if self.owns_listener(row['access']['port'], unit=unit, both=True,
-                                  udp_only=udp_only(row['access'])):
+            if self.access_ready(row['access'], unit):
                 return
             time.sleep(0.1)
-        raise Error('证书更新后独立入口未正常监听。')
+        raise Error('更新后独立入口未正常监听。')
 
     def stop_shared(self):
         from shared_access import UNIT
@@ -418,12 +420,12 @@ class Systemd:
         ready = {port for port, _ in ports}
         owner = re.compile(r'pid=' + pid + r'[,)]')
         for proto in ('t', 'u'):
-            # 2xxxx are loopback TCP-only SOCKS listeners, 3xxxx are public.
+            # Only 3xxxx can require UDP. 2xxxx and 4xxxx are TCP-only.
             required = {port for port, udp_only in ports
-                        if (proto == 'u' and port >= 30001) or (proto == 't' and not udp_only)}
+                        if (proto == 'u' and 30001 <= port <= 39999) or (proto == 't' and not udp_only)}
             if not required:
                 continue
-            result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :20001 and sport <= :39999 )'],
+            result = subprocess.run(['ss', '-H', '-ln' + proto + 'p', '( sport >= :20001 and sport <= :49999 )'],
                                     capture_output=True, text=True, timeout=5)
             if result.returncode:
                 ready.difference_update(required)
@@ -728,6 +730,7 @@ class Manager:
             if result.returncode:
                 raise Error('共享入口配置验证失败。')
         ports = [(row['access']['port'], udp_only(row['access'])) for row, _ in entries]
+        ports.extend((row['access']['socks5']['port'], False) for row, _ in entries if 'socks5' in row['access'])
         ports.extend((row['port'], False) for row, _ in entries if row.get('lite'))
         return config, ports
 
@@ -758,7 +761,7 @@ class Manager:
         if shared[1]:
             self.start_shared(shared)
 
-    def apply(self, changes, verify=True, *, notes=None, private_notes=None, certificate_only=False):
+    def apply(self, changes, verify=True, *, notes=None, private_notes=None, access_only=False):
         """Prepare every revision first, journal, atomically switch per-port, rollback."""
         notes = {port: normalize_note(value) for port, value in (notes or {}).items()}
         old = self.pointers()
@@ -793,9 +796,9 @@ class Manager:
                 # The shared core must release its local SOCKS port before 3proxy starts.
                 release_loopback = True
             if row['enabled']:
-                if certificate_only:
+                if access_only:
                     if not previous or dict(row, access=previous.get('access')) != previous or 'resolved_ip' not in previous:
-                        raise Error('证书更新不能同时更改中转线路。')
+                        raise Error('入口更新不能同时更改中转线路。')
                 else:
                     row['resolved_ip'] = resolve(row['upstream_host'])
                 if not row.get('lite'):
@@ -852,7 +855,7 @@ class Manager:
         shared = self.prepare_shared(future) if shared_changed else None
         # A new independent listener may need a port currently held by the
         # shared process. Otherwise keep serving the group during verification.
-        stop_early = release_loopback or shared_changed and not certificate_only and any(
+        stop_early = release_loopback or shared_changed and not access_only and any(
             row and row['enabled'] and row.get('access') and not row.get('shared')
             for row in changes.values())
         pending = {'old': old, 'ports': list(prepared), 'shared_changed': stop_early,
@@ -876,8 +879,8 @@ class Manager:
                     if log.is_file() and log.stat().st_size:
                         with log.open('ab') as stream:
                             stream.write(b'\n# relay generation\n')
-                if certificate_only:
-                    self.backend.refresh_certificate(int(port), row)
+                if access_only:
+                    self.backend.refresh_access(int(port), row)
                 else:
                     self.backend.apply(int(port), row)
                 if verify and row and row['enabled']:
@@ -937,6 +940,10 @@ class Manager:
             reserved = {r['access']['port'] for r in current.values() if r.get('access')}
             if any(r.get('access') and r['access']['port'] in reserved for r in desired.values()):
                 raise Error('原公网端口已被其他节点使用，已取消恢复。')
+        extra_ports = [r['access']['socks5']['port'] for r in
+                       ({**current, **desired} if missing_only else desired).values() if (r.get('access') or {}).get('socks5')]
+        if len(set(extra_ports)) != len(extra_ports):
+            raise Error('独立 SOCKS5 端口冲突，已取消恢复。')
         restore_notes, private_notes = {}, {}
         for p, row in desired.items():
             present = old.get(str(p), {}).get('note', '')
@@ -1265,6 +1272,54 @@ def enable_dual(manager, row=None):
     show_connection(manager.row(row['port'], with_note=True), manager)
 
 
+def show_socks5(row, address):
+    from socks_entry import links
+    extra = row['access']['socks5']
+    values = links(row, address)
+    print(f"独立 SOCKS5 {extra['port']}/TCP（明文） | 允许来源 " + ', '.join(extra['sources']))
+    if not values:
+        print('节点已暂停，恢复后可查看连接信息。')
+        return
+    print('SOCKS5 链接\n' + values['url'] + '\n地址:端口:账号:密码\n' + values['line'] + '\nv2rayN 导入\n' + values['v2rayn'])
+    print('请仅对允许的来源放行该 TCP 端口。不要开放内部 2xxxx 端口。')
+
+
+def configure_socks5(manager, row):
+    from access import AccessError
+    from socks_entry import change
+    if not row.get('access'):
+        raise Error('原生节点无需附加入口。请先用菜单 19 启用加密入口。')
+    extra = row['access'].get('socks5')
+    print('独立 SOCKS5 使用明文账密。建议仅在可信网络使用。')
+    if extra:
+        print('当前端口 ' + str(extra['port']) + '，允许来源 ' + ', '.join(extra['sources']))
+    print('1. 开启或修改允许来源\n2. 查看链接\n3. 重置密码\n4. 关闭并作废链接\n0. 返回')
+    choice = ask('请选择', '0')
+    if choice == '0':
+        return
+    if choice not in ('1', '2', '3', '4'):
+        raise Error('请选择 0–4。')
+    if choice != '1' and not extra:
+        raise Error('该节点尚未开启独立 SOCKS5。')
+    if choice != '2':
+        sources = ask('允许的来源 IPv4/CIDR，多个用逗号分隔', ','.join(extra['sources']) if extra else '') if choice == '1' else ''
+        try:
+            changed = change(manager, row, {'1': 'enable', '3': 'rotate', '4': 'off'}[choice], sources)
+        except AccessError as exc:
+            raise Error(str(exc)) from None
+        if changed != row:
+            if row.get('shared') and row['enabled']:
+                print('更新共享入口时组内连接可能短暂中断。')
+            if not confirm('重置或关闭后旧链接作废。确认更改独立 SOCKS5？'):
+                return
+            manager.apply({row['port']: changed}, verify=False, access_only=True)
+            row = changed
+        if choice == '4':
+            print('独立 SOCKS5 已关闭，请清理对应的防火墙规则。')
+            return
+    show_socks5(row, public_address(manager) if row['enabled'] else None)
+
+
 def show_connection(row, manager=None, locations=None):
     if row.get('access'):
         from access import configs, METHOD
@@ -1290,6 +1345,8 @@ def show_connection(row, manager=None, locations=None):
             if manager is not None and locations is None:
                 locations = manager.exit_locations([row])
             print(configs([row], address, locations)['连接信息.txt'])
+            if front.get('socks5'):
+                show_socks5(row, address)
         print('请允许云安全组/防火墙中的 ' + str(front['port']) + ('/TCP 和 ' + str(front['port']) if not udp_only(front) else '') + '/UDP；不要开放内部中转端口。')
         return
     # Detect local public IPv4 without any direct external HTTP/IP probe.
@@ -1384,6 +1441,7 @@ def show_rows(manager):
         from entrance_profiles import udp_only
         from shared_access import UNIT
         ports = [(r['access']['port'], udp_only(r['access'])) for r in shared]
+        ports.extend((r['access']['socks5']['port'], False) for r in shared if 'socks5' in r['access'])
         ports.extend((r['port'], False) for r in shared if r.get('lite'))
         group_active, ready = manager.backend.shared_status(UNIT, ports)
     for i, row in enumerate(rows, 1):
@@ -1408,6 +1466,11 @@ def show_rows(manager):
                 owns = active and manager.backend.owns_listener(front, unit=unit, both=True, udp_only=udp_only(row['access']))
             layout = MODES[topology(row)]
             print('   ' + PROFILES[chosen] + ' 公网端口 ' + str(front) + ' | ' + layout + '入口 ' + ('运行中' if active else '未运行') + ' | ' + ('TCP/UDP' if not udp_only(row['access']) else 'UDP') + ' 监听 ' + ('是' if owns else '否'))
+            extra = row['access'].get('socks5')
+            if extra:
+                number = extra['port']
+                listening_extra = active and (number in ready if row.get('shared') else manager.backend.owns_listener(number, unit=unit))
+                print(f'   独立 SOCKS5 {number}/TCP | 监听 ' + ('是' if listening_extra else '否') + ' | 允许来源 ' + ', '.join(extra['sources']))
             print('   TUIC 证书：' + ('公共 CA | 域名 ' + row['access']['server_name'] if row['access'].get('certificate_trust') == 'system' else '自签 | MiSub 分发请配置菜单 22'))
         else:
             print('   允许来源：' + ','.join(row['sources']) + ' | 绑定地址：' + row['bind'])
@@ -1644,7 +1707,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n0. 退出')
+            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n32. 独立 SOCKS5 入口（开启 / 查看 / 改密 / 关闭）\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return
@@ -1730,6 +1793,8 @@ def menu(manager):
                         raise Error(str(exc)) from None
                     write_json(manager.root / 'public-address.json', {'address': address})
                     export_dual(manager)
+                elif option == '32':
+                    configure_socks5(manager, select_row(manager))
                 elif option == '25':
                     from entrance_profiles import configure, PROFILES, profile
                     from access import AccessError
@@ -1783,7 +1848,7 @@ def menu(manager):
                             for line in lines:
                                 # Defense in depth for older imported logs.
                                 for secret in (row['upstream_password'], row['client_password'], row['upstream_user'],
-                                               *([row['access']['tuic_password'], row['access']['ss_password'], row['access'].get('hy2_password', ''), row['access'].get('anytls_password', '')] if row.get('access') else [])):
+                                               *([row['access']['tuic_password'], row['access']['ss_password'], row['access'].get('hy2_password', ''), row['access'].get('anytls_password', ''), row['access'].get('socks5', {}).get('password', '')] if row.get('access') else [])):
                                     if secret:
                                         line = line.replace(secret, '********')
                                 print(line)
@@ -1800,7 +1865,7 @@ def menu(manager):
                         manager.restore(backups[index - 1])
                         print('恢复完成，已验证发生配置变化的启用端口。')
                 else:
-                    print('无效选项，请输入 0–31。')
+                    print('无效选项，请输入 0–32。')
         except Error as exc:
             print('错误：' + str(exc))
             if (manager.root / 'pending.json').exists():

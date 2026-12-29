@@ -210,14 +210,14 @@ document.querySelectorAll('form[data-note]').forEach((form) => {
   });
 });
 
-async function copyShare(value) {
+async function copyShare(value, standalone = false) {
   const status = document.querySelector('#copy-status');
   const fallback = document.querySelector('#copy-fallback');
   try {
     await navigator.clipboard.writeText(value);
     fallback.value = '';
     fallback.hidden = true;
-    status.textContent = '链接已复制，可在客户端从剪贴板导入。';
+    status.textContent = standalone ? '已复制独立 SOCKS5 链接。账密明文传输，请仅在可信网络使用。' : '链接已复制，可在客户端从剪贴板导入。';
   } catch {
     fallback.value = value;
     fallback.hidden = false;
@@ -230,6 +230,11 @@ async function copyShare(value) {
 
 document.querySelectorAll('[data-share]').forEach((button) => {
   button.addEventListener('click', () => copyShare(button.dataset.share));
+});
+
+// Keep plaintext credentials out of bulk exports and automatic selection.
+document.querySelectorAll('[data-socks-link]').forEach((button) => {
+  button.addEventListener('click', () => copyShare(button.dataset.socksLink, true));
 });
 
 if (copyList) {

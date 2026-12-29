@@ -15,12 +15,24 @@ Ubuntu/Debian VPS 中文管理工具，并提供 CentOS 7 x86_64 / systemd 219 �
 
 **可选减少公网入口**：菜单 **25** 可选“仅 TUIC”（停止 TCP 监听）或“仅 Hysteria 2”（公共 CA 域名证书、HTTP/3 响应、独立随机密码），也可恢复原 SS + TUIC。切换后重新导入链接或配置；升级保留现有模式。加密与 HTTP/3 响应不能保证不被识别，也不能恢复已经无法直连的 IP。[实现参考、使用方法与连通性诊断](docs/NETWORK-EXPOSURE.md)。
 
+## 给同一条中转增加 SOCKS5
+
+v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一条中转和上游，复用现有 sing-box，不增加常驻进程。原来的 2xxxx 本机端口仍只监听回环地址。无需重新导入原加密链接。
+
+1. 登录网页后台，点「修改」或「添加中转」，展开「独立 SOCKS5 入口」，勾选开启。
+2. 填写使用者连接 VPS 时的来源 IPv4 或规范 CIDR，多个用逗号分隔。请勿填上游地址。保存后程序自动选择 40001–49999 内的一个 TCP 端口并生成独立密码。共享组在应用变更时可能短暂断线。
+3. 如需跨机器访问，在云安全组和主机防火墙中只向指定来源放行页面显示的那一个 TCP 端口。程序不会改动防火墙。来源限制由 sing-box 路由规则执行，无法替代防火墙对 TCP 连接的限制。
+4. 首页点「复制 SOCKS5」，或在详情页分别复制通用链接、四段式账密和 v2rayN 导入链接。此入口不会加入批量复制或加密配置文件。暂停中转也会停用此入口，恢复时沿用同一链接。
+5. 在网页取消勾选并保存即可关闭，重新开启时生成新密码。终端可用菜单 **32** 开启、修改来源、查看、重置密码或关闭。关闭后请清理相应防火墙规则，降级到旧版之前请先关闭所有附加入口。
+
+**隐私提醒**　原生 SOCKS5 使用明文账密，不提供隧道加密。仅在可信网络或已加密的专用网络上使用。来源 IP 变化时要更新允许列表。使用公网时优先选 TUIC 或 AnyTLS。备份含入口凭据，恢复旧备份可能恢复当时的入口与密码。
+
 ## 一键安装
 
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.0/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.1/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。

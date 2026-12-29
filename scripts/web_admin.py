@@ -218,7 +218,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         if len(data) != int(length):
             raise Error('表单接收不完整。')
         try:
-            fields = parse_qs(data.decode('utf-8'), keep_blank_values=True, max_num_fields=8, errors='strict')
+            fields = parse_qs(data.decode('utf-8'), keep_blank_values=True, max_num_fields=10, errors='strict')
         except ValueError:
             raise Error('表单格式无效。') from None
         if any(len(values) != 1 for values in fields.values()):
@@ -331,6 +331,9 @@ class AdminHandler(BaseHTTPRequestHandler):
             _, code = build(row, address, locations)
             return self.response(200, png(code), 'image/png')
         links = share_links(row, address, locations) if address else {}
+        if links and row['access'].get('socks5'):
+            from socks_entry import links as socks_links
+            links['standalone'] = socks_links(row, address)
         self.response(200, views.detail(row, locations, links, warning, csrf, checked))
 
     def do_POST(self):
@@ -485,8 +488,18 @@ def save_node(manager, fields, previous=None):
         selected = fields.get('protocol', profile(row['access']) if previous else 'anytls')
         if selected != profile(row['access']):
             row['access'] = set_profile(row['access'], selected)
+        if 'socks_form' in fields:
+            from socks_entry import change
+            if fields.get('socks_enable') not in (None, '1'):
+                raise Error('独立 SOCKS5 选项无效。')
+            row = change(manager, row, 'enable' if fields.get('socks_enable') else 'off', fields.get('socks_sources', ''))
     if row != previous:
         options = {'private_notes': {row['port']: True}} if note and fields.get('private_note') == '1' else {}
+        if (previous and has_access and previous.get('resolved_ip')
+                and dict(row, access=previous['access']) == previous
+                and previous['access'].get('socks5') != row['access'].get('socks5')):
+            # No upstream changes: allow revocation even when the exit is down.
+            options.update(access_only=True, verify=False)
         manager.apply({row['port']: row}, notes={row['port']: note} if note else None, **options)
     return row
 

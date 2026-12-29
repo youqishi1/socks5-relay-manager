@@ -51,10 +51,13 @@ def system_trust(front):
 
 def validate(front):
     fields = {'port', 'ss_password', 'uuid', 'tuic_password', 'certificate', 'private_key', 'fingerprint'}
-    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password', 'anytls_password'} or (('server_name' in front) != ('certificate_trust' in front)):
+    if not isinstance(front, dict) or fields - set(front) or set(front) - fields - {'server_name', 'certificate_trust', 'profile', 'hy2_password', 'anytls_password', 'socks5'} or (('server_name' in front) != ('certificate_trust' in front)):
         raise AccessError('双模式入口配置字段无效。')
     from entrance_profiles import validate_profile
     validate_profile(front)
+    if 'socks5' in front:
+        from socks_entry import validate as validate_socks5
+        validate_socks5(front['socks5'])
     if 'server_name' in front:
         domain_name(front['server_name'])
         if front['certificate_trust'] != 'system':
@@ -141,6 +144,10 @@ def render(row, directory):
     }
     from entrance_profiles import render_profile
     config = render_profile(config, front)
+    if front.get('socks5'):
+        from socks_entry import guard, inbound
+        config['inbounds'].append(inbound(row))
+        config['route']['rules'].append(guard(row))
     if row.get('lite'):
         # Retain the authenticated local endpoint for diagnostics and existing
         # clients. Encrypted traffic goes straight to its own SOCKS outbound.

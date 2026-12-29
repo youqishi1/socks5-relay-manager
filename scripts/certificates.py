@@ -370,7 +370,7 @@ def apply_material(manager, settings, material):
                 changes[row['port']] = row
     if changes:
         # The validated certificate is independent of third-party exit availability.
-        manager.apply(changes, verify=False, certificate_only=True)
+        manager.apply(changes, verify=False, access_only=True)
     return len(changes)
 
 

@@ -286,6 +286,23 @@ try:
     assert manager.backend.owns_listener(dual['access']['port'], unit=dual_unit, both=True)
     assert local_entrance(manager, changed, 'tcp')[0] == '127.0.0.2'
     assert local_entrance(manager, changed, 'tuic')[0] == '127.0.0.2'
+    import socks_entry
+
+    def extra_access(port, action, source='127.0.0.1'):
+        with manager.lock():
+            current = manager.row(port)
+            updated = socks_entry.change(manager, current, action, source)
+            manager.apply({port: updated}, verify=False, access_only=True)
+            return updated
+
+    def check_extra(row, expected):
+        entry = row['access']['socks5']
+        assert m.health('127.0.0.1', entry['port'], socks_entry.username(row), entry['password'], manager.ip_url)[0] == expected
+
+    enabled_extra = extra_access(dual['port'], 'enable')
+    check_extra(enabled_extra, '127.0.0.2')
+    extra_access(dual['port'], 'off')
+    assert not m.listening(enabled_extra['access']['socks5']['port'], '127.0.0.1')
     with manager.lock():
         configure(manager, changed, '3')
     assert manager.backend.owns_listener(dual['access']['port'], unit=dual_unit, both=True)
@@ -394,10 +411,25 @@ try:
                 pss += sum(int(line.split()[1]) for line in stream if line.startswith('Pss:'))
         return processes, pss, statistics.median(times)
 
+    standalone = extra_access(other_port, 'enable')
+    check_extra(standalone, '127.0.0.3')
+    blocked = extra_access(dual['port'], 'enable', '192.0.2.1')
+    try:
+        check_extra(blocked, '127.0.0.2')
+    except m.Error:
+        pass
+    else:
+        raise AssertionError('unauthorized source accepted')
+    check_shared()
+    extra_access(dual['port'], 'off')
     baseline = sample_group()
     with patch('builtins.input', side_effect=['all', '3']):
         m.configure_topology(manager)
     check_shared()
+    check_extra(manager.row(other_port), '127.0.0.3')
+    extra_access(other_port, 'off')
+    assert not m.listening(standalone['access']['socks5']['port'], '127.0.0.1')
+    print('PASS: authenticated extra SOCKS5 in independent, shared and lite modes, source isolation and closure', flush=True)
     # A failing upstream must never leak into another route or direct fallback.
     with patch.object(second, 'user', 'temporarily-unavailable'):
         try:

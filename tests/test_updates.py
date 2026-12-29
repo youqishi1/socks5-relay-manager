@@ -157,6 +157,13 @@ class Updates(unittest.TestCase):
                 run.assert_not_called()
                 manager.backup.assert_not_called()
 
+    def test_extra_socks5_downgrade_needs_closure(self):
+        manager = Mock()
+        manager.rows.return_value = [{'access': {'socks5': {}}, 'enabled': False}]
+        with patch.object(u, 'download') as download, self.assertRaisesRegex(u.UpdateError, '菜单 32'):
+            u.install(manager, u.release(published('v1.9.0')), '.')
+        download.assert_not_called()
+
     def test_anytls_downgrade_requires_revert_even_if_paused(self):
         manager = Mock()
         manager.rows.return_value = [{'access': {'profile': 'anytls', 'anytls_password': 'test'}, 'enabled': False}]

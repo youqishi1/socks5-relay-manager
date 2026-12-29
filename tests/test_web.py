@@ -81,7 +81,7 @@ class Fixture:
     def allocate(self):
         return next(port for port in range(20001, 20010) if port not in self.data)
 
-    def apply(self, changes, *, notes=None, verify=True):
+    def apply(self, changes, *, notes=None, verify=True, access_only=False):
         for port, row in changes.items():
             if row is None:
                 del self.data[port]
@@ -381,6 +381,45 @@ class WebTests(unittest.TestCase):
         self.assertIn('证书已过期', page)
         self.assertIn('data-exit-ready="no"', page)
         self.assertIn('8.8.8.8', page)
+        self.assertEqual(self.instance.probes, 0)
+
+    def test_standalone_socks5_is_opt_in_and_separate(self):
+        self.login()
+        before = self.instance.row(20001)
+        edit = '/nodes/20001/edit'
+        form = dict(csrf=self.server.csrf, mode=web_views.mode_for(before), socks_form='1', socks_enable='1',
+                    version=web_views.node_version(self.instance.pointers()['20001']))
+        self.assertNotIn('data-socks-link=', self.call('/')[2].decode())
+        self.assertEqual(self.call(edit, dict(form, socks_sources='*'))[0], 400)
+        self.assertEqual(self.call(edit, dict(form, socks_sources='192.0.2.4', version='old'))[0], 409)
+        self.assertEqual(self.instance.writes, 0)
+        form['socks_sources'] = '192.0.2.4'
+        self.assertEqual(self.call(edit, form)[0], 303)
+        after = self.instance.row(20001)
+        entry = after['access']['socks5']
+        self.assertEqual(dict(after, access=before['access']), before)
+        for key, value in before['access'].items():
+            self.assertEqual(after['access'][key], value)
+        html = self.call('/')[2].decode()
+        self.assertIn('data-socks-link="socks5://', html)
+        self.assertNotIn('data-share="socks5://', html)
+        self.assertIn('复制 SOCKS5', html)
+        self.assertIn('复制 SS', html)
+        self.assertIn('复制 TUIC', html)
+        self.assertNotIn(before['upstream_password'], html)
+        detail = self.call('/nodes/20001')[2].decode()
+        self.assertIn(entry['password'], detail)
+        self.assertIn('socks://', detail)
+        self.assertIn('192.0.2.4/32', self.call(edit)[2].decode())
+        self.assertEqual(self.call(edit, form)[0], 303)
+        self.assertEqual(self.instance.writes, 1)
+        self.instance.data[20001]['enabled'] = False
+        self.assertNotIn(entry['password'], self.call('/')[2].decode())
+        self.assertNotIn(entry['password'], self.call('/nodes/20001')[2].decode())
+        self.instance.data[20001]['enabled'] = True
+        form.pop('socks_enable')
+        self.assertEqual(self.call(edit, form)[0], 303)
+        self.assertEqual(self.instance.row(20001), before)
         self.assertEqual(self.instance.probes, 0)
 
     def test_anytls_review_and_reversible_edit(self):
