@@ -102,7 +102,7 @@ try:
         while not m.listening(PORT, '127.0.0.1'):
             assert web.poll() is None and time.monotonic() < deadline, 'installed web listener did not start'
             time.sleep(.05)
-        for path, status in (('/', 303), ('/style.css', 200), ('/app.js', 200), ('/icon.png', 200)):
+        for path, status in (('/', 200), ('/style.css', 200), ('/app.js', 200), ('/icon.png', 200)):
             connection = http.client.HTTPConnection('127.0.0.1', PORT, timeout=5)
             try:
                 connection.request('GET', path)
@@ -150,8 +150,7 @@ try:
         try:
             conn.request('GET', '/')
             response = conn.getresponse()
-            assert response.status == 303 and response.getheader('Location') == '/login?next=/'
-            response.read()
+            assert response.status == 200 and b'action="/login"' in response.read()
             conn.request('GET', '/login')
             response = conn.getresponse()
             assert response.status == 200 and b'data-version="1.6.6"' in response.read()

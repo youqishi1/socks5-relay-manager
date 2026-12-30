@@ -36,6 +36,19 @@ def digest(value):
     return "'sha256-" + base64.b64encode(hashlib.sha256(value.encode('utf-8')).digest()).decode('ascii') + "'"
 
 
+# One GET-only recovery if an intermediary blocks separate assets. The fallback
+# page embeds its assets and has no recovery script, so it cannot loop.
+RECOVER = """addEventListener('error', e => {
+  if (e.target.matches?.('[data-ui]')) {
+    const url = new URL(location.href);
+    if (!url.searchParams.has('inline')) {
+      url.searchParams.set('inline', '1');
+      location.replace(url);
+    }
+  }
+}, true);"""
+
+
 if __name__ == '__main__':
     # Run only against the installer's private staging directory.
     files = validate(source(HERE.parent / 'web'))
@@ -44,7 +57,7 @@ else:
     files = load()
     CSS, JS = files['css'], files['js']
     ICON = 'data:image/png;base64,' + files['icon']
-    POLICY = (f"default-src 'none'; style-src {digest(CSS)}; script-src {digest(JS)}; "
+    POLICY = (f"default-src 'none'; style-src 'self' {digest(CSS)}; script-src {digest(JS)} {digest(RECOVER)}; "
               "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
               "base-uri 'none'; form-action 'self'")
     STATIC = {'/style.css': ('text/css', CSS.encode('utf-8')),

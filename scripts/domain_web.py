@@ -11,7 +11,7 @@ import time
 from access import AccessError, domain_name
 import certificates
 from manager import APP, Error, ask, read_json, write_json
-from web_admin import AdminServer, IDLE, PASSWORD_FILE, safe_destination, set_password
+from web_admin import AdminHandler, AdminServer, IDLE, PASSWORD_FILE, safe_destination, set_password
 
 
 SETTING = 'web-domain.json'
@@ -20,11 +20,60 @@ SOCKET = 'socks-relay-web.socket'
 UNITS = Path('/etc/systemd/system')
 
 
+class DomainHandler(AdminHandler):
+    """Only the threaded HTTPS listener can afford idle keep-alive sockets."""
+    protocol_version = 'HTTP/1.1'
+    remaining = 12
+    reserved = False
+
+    def release_slot(self):
+        if self.reserved:
+            self.server.idle_slots.release()
+            self.reserved = False
+
+    def finish(self):
+        self.release_slot()
+        super().finish()
+
+    def parse_request(self):
+        # A handler instance lives across multiple (possibly anonymous) requests.
+        self.release_slot()
+        self.request.settimeout(5)
+        self.csrf = self.session = ''
+        self.body_read = False
+        self.remaining -= 1
+        if not super().parse_request():
+            return False
+        lengths = self.headers.get_all('Content-Length', [])
+        if ('Transfer-Encoding' in self.headers or len(lengths) > 1 or
+                (self.command == 'GET' and lengths and lengths != ['0']) or
+                len(self.headers.get_all('Host', [])) != 1):
+            self.close_connection = True
+            self.error(400, '请求格式无效。')
+            return False
+        return True
+
+    def response(self, status, *args, **kwargs):
+        # Auth failures and redirects before fields() may leave unread POST data.
+        # Only reuse after a complete request body and a successful response.
+        if (not self.close_connection and self.request_version == 'HTTP/1.1'
+                and self.remaining > 0 and status < 400
+                and (self.command == 'GET' or self.body_read)):
+            self.reserved = self.server.idle_slots.acquire(blocking=False)
+        if not self.reserved:
+            self.close_connection = True
+        super().response(status, *args, **kwargs)
+        if self.reserved:
+            self.request.settimeout(2)
+
+
 class DomainServer(ThreadingMixIn, AdminServer):
     def __init__(self, manager, listener, settings, tls):
         self.tls = tls
         self.slots = threading.BoundedSemaphore(6)
+        self.idle_slots = threading.BoundedSemaphore(2)
         super().__init__(manager, settings['port'], settings['domain'], listener)
+        self.RequestHandlerClass = DomainHandler
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):

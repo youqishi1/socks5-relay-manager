@@ -1,5 +1,6 @@
 """Temporary, loopback-only administration over an existing SSH connection."""
 import getpass
+import gzip
 import hashlib
 from hmac import compare_digest
 from http.cookies import CookieError, SimpleCookie
@@ -30,6 +31,23 @@ PASSWORD_FILE = 'web-password.json'
 HOST = re.compile(r'(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?\Z', re.ASCII)
 NODE = re.compile(r'/nodes/(2[0-9]{4})(?:/(edit|qr|qr\.png|detect|note|dns-test|dns-set))?\Z', re.ASCII)
 EXIT_COOLDOWN = 60
+
+# Only precompress fixed public bytes. Never compress secrets or reflected form data.
+LOGIN = views.login('/').encode('utf-8')
+COMPRESSED = {path: gzip.compress(payload, compresslevel=3, mtime=0)
+              for path, (kind, payload) in STATIC.items() if kind.startswith('text/')}
+COMPRESSED['/login'] = gzip.compress(LOGIN, compresslevel=3, mtime=0)
+
+
+def accepts_gzip(header):
+    for item in header.lower().split(','):
+        coding, _, params = item.strip().partition(';')
+        if coding.strip() == 'gzip':
+            if not params:
+                return True
+            match = re.fullmatch(r'\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)', params)
+            return bool(match and float(match[1]) > 0)
+    return False
 
 
 def password_digest(password, salt):
@@ -75,6 +93,7 @@ class AdminServer(HTTPServer):
         self.next_login = 0
         self.auth_lock = threading.RLock()
         self.probe_lock = threading.Lock()
+        self.activity_lock = threading.Lock()
         self.dns_cache = {}
         self.last_used = time.monotonic()
         self.domain, self.port = domain, port
@@ -146,8 +165,12 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def response(self, status, payload=b'', kind='text/html; charset=utf-8', headers=(), cache='no-store'):
         if isinstance(payload, str):
+            if kind.startswith('text/html') and (self.command == 'POST' or 'inline=1' in self.path.partition('?')[2].split('&')):
+                payload = views.inline_assets(payload)
             payload = payload.encode('utf-8')
         self.send_response(status)
+        if self.close_connection:
+            self.send_header('Connection', 'close')
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', cache)
@@ -159,6 +182,15 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(payload)
+
+    def public_resource(self, path, payload, kind='text/html; charset=utf-8', cache='no-store'):
+        headers = []
+        if path in COMPRESSED:
+            headers.append(('Vary', 'Accept-Encoding'))
+            if accepts_gzip(self.headers.get('Accept-Encoding', '')):
+                payload = COMPRESSED[path]
+                headers.append(('Content-Encoding', 'gzip'))
+        self.response(200, payload, kind, headers=headers, cache=cache)
 
     def redirect(self, path, *headers):
         self.response(303, headers=(('Location', path), *headers))
@@ -216,6 +248,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         if not re.fullmatch(r'[0-9]{1,4}', length) or not 0 < int(length) <= 8192:
             raise Error('表单长度无效。')
         data = self.rfile.read(int(length))
+        self.body_read = len(data) == int(length)
         if len(data) != int(length):
             raise Error('表单接收不完整。')
         try:
@@ -235,15 +268,19 @@ class AdminHandler(BaseHTTPRequestHandler):
         if target.path in STATIC:
             kind, payload = STATIC[target.path]
             cache = 'public, max-age=86400, immutable' if target.query == 'v=' + views.VERSION else 'no-store'
-            return self.response(200, payload, kind, cache=cache)
+            return self.public_resource(target.path, payload, kind, cache)
         try:
             if target.path == '/login':
                 destination = safe_destination(parse_qs(target.query, max_num_fields=4).get('next', [''])[0])
+                if destination == '/':
+                    return self.public_resource('/login', LOGIN)
                 return self.response(200, views.login(destination))
             if not self.authenticated():
+                if target.path == '/':
+                    return self.public_resource('/login', LOGIN)
                 return self.redirect('/login?next=' + quote(safe_destination(target.path), safe='/'))
             if target.path == '/' or target.path in BATCH:
-                query = parse_qs(target.query, max_num_fields=4)
+                query = parse_qs(target.query, max_num_fields=5)
                 activity = query.get('activity') == ['1']
                 if target.path != '/':
                     with self.server.manager.lock(wait=False, read_only=True):
@@ -447,8 +484,29 @@ class AdminHandler(BaseHTTPRequestHandler):
         data = {'version': views.node_version(manager.current_pointer(port)), 'label': label(front)}
         return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
 
+    def activity_data(self):
+        from web_activity import snapshot
+        manager = self.server.manager
+        if not self.server.activity_lock.acquire(blocking=False):
+            raise OperationBusy('正在读取使用情况，请稍后重试。')
+        try:
+            with manager.lock(wait=False, read_only=True):
+                rows = manager.rows(web=True)
+            observed = snapshot(rows, manager.log)
+            data = {}
+            for row in rows:
+                port = row['port']
+                value = observed[port]
+                data[port] = {'version': views.node_version(row['_pointer']),
+                              'idle': value['connections'] == 0, 'lines': views.activity_lines(value)}
+            return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
+        finally:
+            self.server.activity_lock.release()
+
     def update(self, path, fields):
         manager = self.server.manager
+        if path == '/activity':
+            return self.activity_data()
         if path == '/logout':
             with self.server.auth_lock:
                 if self.session == self.server.session:

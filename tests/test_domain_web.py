@@ -64,7 +64,7 @@ class DomainTests(unittest.TestCase):
             connection.close()
 
     def test_https_login_direct_links_and_cookie(self):
-        self.assertEqual(self.call('/', headers={'Sec-Fetch-Site': 'cross-site'})[0], 303)
+        self.assertEqual(self.call('/', headers={'Sec-Fetch-Site': 'cross-site'})[0], 200)
         self.assertEqual(self.call('/', headers={'Host': 'wrong.example'})[0], 403)
         self.assertEqual(self.call('/login', {'password': PASSWORD}, {'Origin': 'http://localhost'})[0], 403)
         status, headers, _ = self.call('/login', {'password': PASSWORD, 'next': '/nodes/20001'})
@@ -73,6 +73,63 @@ class DomainTests(unittest.TestCase):
         cookie = headers['Set-Cookie'].split(';')[0]
         self.assertEqual(self.call('/nodes/20001', headers={'Cookie': cookie})[0], 200)
         self.assertEqual(self.call('/nodes/20001')[0], 303)
+
+    def client(self):
+        connection = LocalHTTPS(self.host, self.port, context=self.fixture.context(), timeout=5)
+        self.addCleanup(connection.close)
+        return connection
+
+    def test_reuse_never_reuses_authentication_or_unread_bytes(self):
+        client = self.client()
+        client.request('GET', '/')
+        sock = client.sock
+        response = client.getresponse()
+        self.assertEqual((response.status, response.version), (200, 11))
+        self.assertIn(b'action="/login"', response.read())
+        form = urlencode({'password': PASSWORD})
+        headers = {'Content-Type': 'application/x-www-form-urlencoded', 'Origin': f'https://{self.host}:{self.port}'}
+        client.request('POST', '/login', form, headers)
+        response = client.getresponse()
+        self.assertEqual(response.status, 303)
+        cookie = response.getheader('Set-Cookie').split(';')[0]
+        response.read()
+        client.request('GET', '/', headers={'Cookie': cookie})
+        self.assertIn(self.server.csrf.encode(), client.getresponse().read())
+        client.request('GET', '/')
+        body = client.getresponse().read()
+        self.assertIn(b'action="/login"', body)
+        self.assertNotIn(self.server.csrf.encode(), body)
+        self.assertIs(client.sock, sock)
+        client.request('POST', '/activity', 'csrf=unused', headers)
+        response = client.getresponse()
+        self.assertEqual(response.status, 303)
+        self.assertTrue(response.will_close)
+        response.read()
+
+    def test_idle_connections_and_request_count_are_bounded(self):
+        clients = [self.client() for _ in range(3)]
+        for i, client in enumerate(clients):
+            client.request('GET', '/login')
+            response = client.getresponse()
+            self.assertEqual(response.will_close, i == 2)
+            response.read()
+        for i in range(11):
+            clients[0].request('GET', '/login')
+            response = clients[0].getresponse()
+            self.assertEqual(response.will_close, i == 10)
+            response.read()
+
+    def test_ambiguous_length_is_rejected_and_closed(self):
+        for header in ('Content-Length', 'Transfer-Encoding'):
+            client = self.client()
+            client.putrequest('GET', '/')
+            client.putheader('Content-Length', '0')
+            client.putheader(header, '0' if header == 'Content-Length' else 'chunked')
+            client.endheaders()
+            response = client.getresponse()
+            self.assertEqual(response.status, 400)
+            self.assertTrue(response.will_close)
+            response.read()
 
     def test_failed_login_limits_are_independent_by_address(self):
         self.assertEqual(self.server.login('192.0.2.10', 'wrong'), ('', 0))

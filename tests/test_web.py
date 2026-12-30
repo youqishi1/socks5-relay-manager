@@ -1,5 +1,6 @@
 """Loopback HTTP, session boundaries, persisted admin password and relay forms."""
 import base64
+import gzip
 import hashlib
 import re
 import contextlib
@@ -225,11 +226,11 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/logout', {'csrf': self.server.csrf})[0], 303)
         self.assertEqual(self.call('/nodes/20001/qr.png')[0], 303)
 
-    def test_self_contained_pages_with_hashed_static_content(self):
+    def test_self_contained_fallback_with_hashed_static_content(self):
         self.login()
         for path in ('/login', '/', '/?activity=1', '/add', '/nodes/20001/edit', '/nodes/20001/qr'):
             with self.subTest(path=path):
-                status, headers, body = self.call(path)
+                status, headers, body = self.call(path + ('&' if '?' in path else '?') + 'inline=1')
                 self.assertEqual(status, 200)
                 self.assertEqual(headers['Cache-Control'], 'no-store')
                 policy = headers['Content-Security-Policy']
@@ -244,7 +245,54 @@ class WebTests(unittest.TestCase):
                     self.assertEqual(len(blocks), 1)
                     self.assertEqual(blocks[0], self.call('/' + name)[2])
                     digest = base64.b64encode(hashlib.sha256(blocks[0]).digest()).decode()
-                    self.assertIn(f"{tag}-src 'sha256-{digest}'", policy)
+                    self.assertIn(f"'sha256-{digest}'", policy.split(f"{tag}-src ")[1].split(";")[0])
+
+    def test_versioned_assets_and_fixed_login_compression(self):
+        for path in ('/', '/login', '/style.css', '/app.js'):
+            _, plain, body = self.call(path, headers={'Accept-Encoding': 'gzip;q=0, br'})
+            self.assertNotIn('Content-Encoding', plain)
+            _, headers, encoded = self.call(path, headers={'Accept-Encoding': 'br, gzip'})
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            self.assertEqual(int(headers['Content-Length']), len(encoded))
+            self.assertLess(len(encoded), len(body))
+            self.assertEqual(gzip.decompress(encoded), body)
+        self.login()
+        _, headers, body = self.call('/', headers={'Accept-Encoding': 'gzip'})
+        self.assertNotIn('Content-Encoding', headers)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        for name in ('style.css', 'app.js', 'icon.png'):
+            url = '/' + name + '?v=' + web_views.VERSION
+            self.assertIn(url.encode(), body)
+            _, headers, content = self.call(url)
+            self.assertIn('immutable', headers['Cache-Control'])
+            if name != 'icon.png':
+                digest = base64.b64encode(hashlib.sha256(content).digest())
+                self.assertIn(b'integrity="sha256-' + digest + b'"', body)
+        self.assertNotIn(b'data:image/png;base64,', body)
+        self.assertNotIn(b'function applyFilters', body)
+
+    def test_activity_only_returns_snapshot_for_authenticated_click(self):
+        accept = {'Accept': 'application/json'}
+        self.assertEqual(self.call('/activity', {'csrf': 'x'}, accept)[0], 401)
+        self.login()
+        fields = {'csrf': self.server.csrf}
+        sample = {20001: {'connections': 0, 'recent': None}}
+        with patch.object(web_activity, 'snapshot', return_value=sample) as read:
+            self.call('/')
+            self.assertEqual(self.call('/activity', {'csrf': 'x'}, accept)[0], 403)
+            with self.server.activity_lock:
+                self.assertEqual(self.call('/activity', fields, accept)[0], 409)
+            read.assert_not_called()
+            status, headers, body = self.call('/activity', fields, accept)
+            self.assertEqual((status, headers['Cache-Control']), (200, 'no-store'))
+            entry = json.loads(body)['20001']
+            self.assertEqual(set(entry), {'version', 'idle', 'lines'})
+            self.assertTrue(entry['idle'])
+            self.assertEqual(entry['version'], web_views.node_version(self.instance.current_pointer(20001)))
+            self.assertEqual(entry['lines'][0], '当前未见连接')
+            read.assert_called_once()
+        self.assertEqual(self.instance.probes, 0)
 
     def test_home_copies_node_links_and_uses_cache_only_for_assets(self):
         status, headers, _ = self.call('/style.css?v=' + web_views.VERSION)

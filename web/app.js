@@ -123,7 +123,7 @@ if (search) {
   liteOnly.closest('label').hidden = false;
   liteOnly.addEventListener('change', applyFilters);
   if (idleOnly) {
-    idleOnly.closest('label').hidden = false;
+    idleOnly.closest('label').hidden = document.querySelector('#hide-usage').hidden;
     idleOnly.addEventListener('change', applyFilters);
   }
   applyFilters();
@@ -143,6 +143,73 @@ async function postJson(path, fields, failure) {
   const result = await response.json().catch(() => { throw new Error('后台响应异常，请刷新页面再试。'); });
   if (!response.ok) throw Object.assign(new Error(result.error || failure), {status: response.status});
   return result;
+}
+
+const showUsage = document.querySelector('#show-usage');
+if (showUsage) {
+  const hideUsage = document.querySelector('#hide-usage');
+  const status = document.querySelector('#usage-status');
+  let loading = false;
+
+  function showSnapshot(snapshot) {
+    const visible = Boolean(snapshot);
+    hideUsage.hidden = idleOnly.closest('label').hidden = !visible;
+    document.querySelector('#usage-hint').hidden = !visible;
+    showUsage.textContent = visible ? '刷新使用情况' : '查看使用情况';
+    if (!visible) idleOnly.checked = false;
+    deleteControls.elements.activity.value = visible ? '1' : '';
+    for (const row of relayRows) {
+      const value = snapshot?.[row.dataset.port];
+      row.dataset.idle = value?.idle ? 'yes' : 'no';
+      const lines = (value?.lines || []).map((line, i) => {
+        const span = document.createElement('small');
+        if (!i) span.className = 'activity-now';
+        span.textContent = line;
+        return span;
+      });
+      row.querySelector('[data-usage]').replaceChildren(...lines);
+      for (const link of row.querySelectorAll('a[href*="?ports="]')) {
+        const url = new URL(link.href);
+        if (visible) url.searchParams.set('activity', '1');
+        else url.searchParams.delete('activity');
+        link.href = url.href;
+      }
+    }
+    const url = new URL(location.href);
+    if (visible) url.searchParams.set('activity', '1');
+    else url.searchParams.delete('activity');
+    history.replaceState(null, '', url);
+    status.hidden = true;
+    applyFilters();
+  }
+
+  showUsage.addEventListener('click', async event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    if (loading) return;
+    loading = true;
+    status.hidden = false;
+    status.textContent = '正在读取使用情况…';
+    try {
+      const data = await postJson('/activity', new URLSearchParams({csrf: relayTable.dataset.csrf}),
+        '读取失败，请稍后再试。');
+      if (Object.keys(data).length !== relayRows.length || relayRows.some(row =>
+        data[row.dataset.port]?.version !== row.querySelector('[data-note] [name="version"]').value)) {
+        throw new Error('节点已变化，请刷新页面后重试。');
+      }
+      showSnapshot(data);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  });
+  hideUsage.addEventListener('click', event => {
+    event.preventDefault();
+    if (loading) return;
+    showSnapshot(null);
+    showUsage.focus();
+  });
 }
 
 function updateRowLinks(row, links) {

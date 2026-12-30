@@ -4,7 +4,7 @@ import json
 from html import escape
 from pathlib import Path
 
-from web_assets import CSS, ICON, JS
+from web_assets import CSS, ICON, JS, RECOVER, digest
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
@@ -15,20 +15,31 @@ from shared_access import MODES, topology as mode_for
 VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip()
 
 
+STYLE = (f'<script>{RECOVER}</script><link data-ui rel="stylesheet" href="/style.css?v={VERSION}" '
+         f'integrity="{digest(CSS)[1:-1]}">')
+SCRIPT = f'<script data-ui src="/app.js?v={VERSION}" integrity="{digest(JS)[1:-1]}"></script>'
+LOGO = f'/icon.png?v={VERSION}'
+
+
+def inline_assets(html):
+    return (html.replace(STYLE, f'<style>{CSS}</style>', 1)
+            .replace(SCRIPT, f'<script>{JS}</script>', 1).replace(LOGO, ICON, 2))
+
+
 def node_version(pointer):
     return hashlib.sha256(json.dumps(pointer, sort_keys=True).encode('ascii')).hexdigest()
 
 
 def page(title, body, csrf='', layout=''):
-    script = f'<script>{JS}</script>' if csrf else ''
+    style, script, icon = (STYLE, SCRIPT, LOGO) if csrf else (f'<style>{CSS}</style>', '', ICON)
     version = f'<small class="version">v{VERSION}</small>' if csrf else ''
     logout = (f'<form action="/logout" method="post">{hidden("csrf", csrf)}'
               '<button class="subtle" type="submit">退出后台</button></form>') if csrf else ''
     return f'''<!doctype html>
 <html lang="zh-CN" data-version="{escape(VERSION)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{escape(title)} · SOCKS5 中转管理</title><style>{CSS}</style>
-<link rel="icon" type="image/png" href="{ICON}"></head><body>
-<header><div class="bar"><a class="brand" href="/"><img src="{ICON}" width="36" height="36" alt="">
+<title>{escape(title)} · SOCKS5 中转管理</title>{style}
+<link rel="icon" type="image/png" href="{icon}"></head><body>
+<header><div class="bar"><a class="brand" href="/"><img src="{icon}" width="36" height="36" alt="">
 <span>SOCKS5 中转管理</span>{version}</a>{logout}</div></header>
 <main class="{layout}">{body}</main>{script}</body></html>'''
 
@@ -89,14 +100,20 @@ def copy_buttons(row, links):
     return ''.join(buttons)
 
 
-def activity_status(value):
+def activity_lines(value):
     count, recent = value['connections'], value['recent']
     text_status = '连接状态未读到' if count is None else ('有连接（' + str(count) + '）' if count else '当前未见连接')
     if value.get('lite'):
         status = value['lite'] if count is None else f"上游 TCP 连接 {count} 条"
-        return f'<small class="activity-now">{text(status)}</small>'
+        return [status]
     recent_status = '最近转发 ' + recent if recent else '近期日志未见转发'
-    return f'<small class="activity-now">{text(text_status)}</small><small>{text(recent_status)}</small>'
+    return [text_status, recent_status]
+
+
+def activity_status(value):
+    lines = activity_lines(value)
+    return f'<small class="activity-now">{text(lines[0])}</small>' + ''.join(
+        f'<small>{text(line)}</small>' for line in lines[1:])
 
 
 def dns_controls(row):
@@ -143,7 +160,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
                   if row['enabled'] else '')
         note = row.get('note', '')
         idle = observation and observation['connections'] == 0
-        entries.append(f'''<tr data-protocol="{profile(front) if front else 'raw'}" data-toggle="{toggle}" data-mode="{mode_for(row) if row.get('access') else 'raw'}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-idle="{'yes' if idle else 'no'}">
+        entries.append(f'''<tr data-protocol="{profile(front) if front else 'raw'}" data-toggle="{toggle}" data-mode="{mode_for(row) if row.get('access') else 'raw'}" data-exit-ready="{'yes' if locations.get(port, ('', ''))[0] and port not in pending else 'no'}" data-port="{port}" data-idle="{'yes' if idle else 'no'}">
 <td data-label="中转"><a class="entry" href="/nodes/{port}">{port}</a>
 <small>{text(PROFILES[profile(front)]) if front else '原生 SOCKS5'}</small>
 <span class="node-note" data-node-note{'' if note else ' hidden'}>{text(note)}</span>
@@ -158,7 +175,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
 <td data-label="入口端口" class="mono">{entry_port}</td>
 <td data-label="当前上游" class="mono">{upstream}</td>
 <td data-label="实测出口"><span data-exit-result>{text(exit_text(row, locations, checked))}</span>{detect}{dns}</td>
-<td data-label="模式 / 状态">{topology(row)}<small class="state">{status}</small>{observed}</td>
+<td data-label="模式 / 状态">{topology(row)}<small class="state">{status}</small><span data-usage>{observed}</span></td>
 <td class="actions" data-label="操作"><div class="buttons row-actions">{copies}{qr_link}<a class="button small secondary" href="/nodes/{port}/edit">修改</a>
 <a class="button small secondary" aria-label="{caption}中转 {port}" href="/{toggle}?ports={port}{activity_query}">{caption}</a>
 <a class="button small danger-secondary" aria-label="删除中转 {port}" href="/delete?ports={port}{activity_query}">删除</a>
@@ -171,8 +188,7 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
              + f'<tbody id="relay-rows" data-csrf="{text(csrf)}">'
              + ''.join(entries) + '</tbody></table><p class="empty" id="filter-empty" hidden>没有匹配的中转。</p></div>'
              if rows else '<p class="empty panel">还没有中转。点击「添加中转」开始。</p>')
-    idle_filter = ('<label class="note-filter" hidden><input id="idle-only" type="checkbox">只看当前无连接</label>'
-                   if activity is not None else '')
+    idle_filter = '<label class="note-filter" hidden><input id="idle-only" type="checkbox">只看当前无连接</label>'
     search = (f'''<div class="filters">
 <label class="sr-only" for="search">搜索中转</label><input id="search" class="search"
 type="search" placeholder="搜索编号、备注、地址或地区" autocomplete="off">
@@ -209,11 +225,11 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
     usage = ''
     usage_hint = ''
     if rows:
-        usage = '<a class="button secondary" href="/?activity=1">查看使用情况</a>'
-        if activity is not None:
-            usage = ('<a class="button secondary" href="/?activity=1">刷新使用情况</a>'
-                     '<a class="button subtle" href="/">隐藏使用情况</a>')
-            usage_hint = '<p class="muted activity-hint">连接为本次快照，含检测流量。极简模式只显示当前上游 TCP 连接，其他模式的最近转发取自日志尾部，时间以 VPS 为准。</p>'
+        hide_attr = ' hidden' if activity is None else ''
+        usage = (f'<a class="button secondary" id="show-usage" href="/?activity=1">{"查看" if hide_attr else "刷新"}使用情况</a>'
+                 f'<a class="button subtle" id="hide-usage" href="/"{hide_attr}>隐藏使用情况</a>')
+        usage_hint = (f'<p id="usage-status" role="status" class="muted" hidden></p>'
+                      f'<p id="usage-hint" class="muted activity-hint"{hide_attr}>连接为本次快照，含检测流量。极简模式只显示当前上游 TCP 连接，其他模式的最近转发取自日志尾部，时间以 VPS 为准。</p>')
     detect_result = '<p id="detect-status" class="muted copy-status" role="status" hidden></p>' if can_detect else ''
     copy_result = ('''<p id="copy-status" class="muted copy-status" role="status" hidden></p>
 <textarea id="copy-fallback" rows="3" readonly aria-label="待复制的节点链接" hidden></textarea>''' if has_links else '')
