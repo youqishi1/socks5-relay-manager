@@ -1,7 +1,7 @@
 """Assemble multiple isolated inlet routes for one sing-box process."""
 import json
 
-from access import AccessError, render
+from access import AccessError, build_config
 
 UNIT = 'socks-access-shared.service'
 CONFIG = 'shared-access.json'
@@ -59,7 +59,7 @@ def render_group(entries):
                 raise AccessError('共享组内有重复的 SOCKS5 端口，已取消。')
             ports.add(extra)
             rules.append(guard(row, '-' + str(row['port'])))
-        node = json.loads(render(row, directory))
+        node = build_config(row, directory)
         suffix = '-' + str(row['port'])
         inbounds = node['inbounds']
         for inbound in inbounds:

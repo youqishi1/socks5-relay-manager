@@ -352,19 +352,19 @@ try:
             paste.assert_called_once()
     other = manager.row(other_port)
     assert other['access']['profile'] == 'anytls'
-    assert other['shared'] is True
+    assert other['shared'] is True and other.get('lite') is True
     assert manager.row(other_port, with_note=True)['note'] == '共享测试'
-    assert '请输入 1、2、3 或 0' in display.getvalue() and '运行方式：共享' in display.getvalue()
+    assert '请输入 1、2、3 或 0' in display.getvalue() and '运行方式：极简' in display.getvalue()
     assert '此节点已启用加密入口' in display.getvalue()
     assert subprocess.check_output(['systemctl', 'show', dual_unit, '--property=MainPID']) == independent_pid
     assert manager.backend.owns_listener(other['access']['port'], unit=UNIT, both=True)
-    print('PASS: menu 1 cancels before requesting credentials, retries invalid mode, and defaults to shared; menu 19 preserves an active core', flush=True)
+    print('PASS: menu 1 cancels before requesting credentials, retries invalid mode, and defaults to lite; menu 19 preserves an active core', flush=True)
     ports = (dual['port'], other['port'])
     saved_links = access.configs([manager.row(port) for port in ports], '203.0.113.1')
     selection = ','.join(map(str, ports))
     switched = subprocess.run(['sb1'], input='26\n' + selection + '\n1\n8\n0\n',
                               text=True, capture_output=True, check=True)
-    assert '已切换 1 个入口' in switched.stdout and switched.stdout.count('共享入口 运行中') == 2
+    assert '已切换 2 个入口' in switched.stdout and switched.stdout.count('共享入口 运行中') == 2
     assert subprocess.run(['systemctl', 'is-enabled', '--quiet', UNIT]).returncode == 0
     for port in ports:
         assert not manager.backend.call('is-active', '--quiet', f'socks-access@{port}.service', required=False)

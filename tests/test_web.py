@@ -194,6 +194,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/nodes/20001/edit', dict(form, upstream='invalid'))[0], 400)
         self.assertEqual(self.instance.row(20001), changed)
         self.assertIn('节点备注（可选）', self.call('/add')[2].decode())
+        self.assertIn('<option value="lite" selected>', self.call('/add')[2].decode())
+        self.assertIn('<option value="independent" selected>', self.call('/nodes/20001/edit')[2].decode())
         new = dict(form, note='  小王 <办公>  ')
         status, _, body = self.call('/add', dict(new, upstream='broken-fixture-password'))
         self.assertEqual(status, 400)

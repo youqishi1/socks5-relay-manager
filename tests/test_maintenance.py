@@ -44,6 +44,48 @@ class Maintenance(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    def test_runtime_tuning_preserves_stored_revisions_and_auth(self):
+        row = dict(self.row, resolved_ip='192.0.2.1')
+        saved = m.render(row)
+        active = m.render(row, runtime=True)
+        self.assertIn('nscache 65536\n', saved)
+        self.assertNotIn('nscache', active)
+        self.assertIn('fakeresolve\n', active)
+        self.assertIn('parent 1000 socks5+', active)
+        self.assertEqual(saved.replace('nscache 65536\n', '').replace(
+            'socks -u2 ', 'socks -u2 -ocTCP_NODELAY -osTCP_NODELAY '), active)
+        self.manager.apply({20001: row})
+        pointer = self.manager.current_pointer(20001)
+        directory = self.manager.revision(20001, pointer)
+        config = directory / '3proxy.cfg'
+        original = config.read_text(encoding='utf-8')
+        with patch.object(m.os, 'execv') as launch:
+            def check(binary, args):
+                runtime = Path(args[1]).read_text(encoding='utf-8')
+                expected = m.render(row, self.manager.log, runtime=args[1] != str(config))
+                self.assertEqual(runtime, expected)
+                if Path('/proc/self/fd').is_dir():
+                    self.assertNotEqual(args[1], str(config))
+            launch.side_effect = check
+            self.manager.run(20001)
+            launch.assert_called_once()
+            self.assertEqual(original, config.read_text(encoding='utf-8'))
+            config.write_text(original + 'allow *\n', encoding='utf-8')
+            with self.assertRaisesRegex(m.Error, '拒绝启动'):
+                self.manager.run(20001)
+            launch.assert_called_once()
+
+    def test_local_probe_uses_single_authenticated_curl_request(self):
+        with patch.object(m, 'socks_auth') as auth, patch.object(m.subprocess, 'run',
+                return_value=Mock(returncode=0, stdout='192.0.2.1')) as curl:
+            ip, _ = m.Manager.verify(self.manager, self.row)
+            self.assertEqual(ip, '192.0.2.1')
+            auth.assert_not_called()
+            self.assertIn('socks5h://', curl.call_args.kwargs['input'])
+            self.assertIn('@127.0.0.1:20001', curl.call_args.kwargs['input'])
+            m.health('192.0.2.2', 1080, 'user', 'secret')
+            auth.assert_called_once_with('192.0.2.2', 1080, 'user', 'secret')
+
     def test_lite_layout_isolated_profiles_and_rollback(self):
         row = group.switch(dict(self.row, resolved_ip='192.0.2.1', upstream_password='only-upstream'), 'lite')
         for invalid in (dict(row, shared=False), dict(row, lite=False), dict(row, previous_mode='lite')):

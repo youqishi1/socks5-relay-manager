@@ -50,7 +50,7 @@ v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.3/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.4/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。
@@ -73,13 +73,17 @@ Debian 11 使用项目专用官方归档源，文件仅保存在项目 `apt-comp
 
 ### 1 核 1 GB VPS 如何减少常驻进程
 
+v1.9.4 起，菜单 **1** 和网页新增中转默认选中极简模式，仍可自行选择。菜单 **19** 给原生节点增加入口时继续默认保留 3proxy。极简模式保留独立的落地、认证和 DNS 设置，只显示当前连接，不提供逐条转发日志。
+
+已使用 3proxy 的节点在服务启动时使用 TCP_NODELAY，并省去未使用的本地 DNS 缓存。目标域名仍按原设置处理。为兼容降级，磁盘上的 3proxy.cfg 保持原格式，启动时先校验原文件，再用匿名文件传入运行配置。没有 procfs 时沿用原配置。没有修改系统网络参数，也没有后台测速。
+
 升级保留现有模式。已有节点可运行 `sb1` → **26**，用 ↑↓ 和空格勾选，**A** 全选或清空，回车后选 **3 极简**。非交互终端可输入编号或 `all`。建议先在低峰期试一条，用 **24** 检查入口，并从实际客户端访问，再批量切换。
 
 | 选项 | 全部 N 条启用的加密节点使用同一模式时 | 适用情况 |
 | --- | --- | --- |
-| 1 共享（新建默认） | 1 个 sing-box 和 N 个 3proxy | 需要每个端口的独立转发日志 |
+| 1 共享 | 1 个 sing-box 和 N 个 3proxy | 需要每个端口的独立转发日志 |
 | 2 独立 | N 个 sing-box 和 N 个 3proxy | 希望独立重启、隔离配置变更 |
-| 3 极简 | 1 个 sing-box，无常驻 3proxy | 优先减少进程和本机转发开销 |
+| 3 极简（新建默认） | 1 个 sing-box，无常驻 3proxy | 优先减少进程和本机转发开销 |
 | 4 还原 | 各自恢复转为极简前的模式 | 直接新建的极简节点回到共享，其他非极简节点保持原样 |
 
 三种模式可以混用。极简节点和共享节点共用同一个 sing-box。极简节点由它接管原本机认证端口，公网入口直接经对应的 SOCKS5 上游转发。安装包保留 3proxy 供其他节点或还原使用。切换保留链接、端口、账密、证书和暂停状态。仅切换运行方式无需重新导入。修改共享组会短暂中断组内连接，单个进程异常也会影响整组。切换到极简时会逐条验证启用节点的出口，失败会尝试整批回滚。降回 v1.8.0 以前先用选项 **4** 还原所有极简节点。
@@ -96,7 +100,7 @@ Debian 11 使用项目专用官方归档源，文件仅保存在项目 `apt-comp
 
 ## 只填写一整条 SOCKS5
 
-菜单 **1** 先选择运行方式。直接回车或选 **1** 加入共享 sing-box，选 **2** 为此节点启动独立 sing-box，选 **3** 使用极简模式，选 **0** 返回。然后粘贴以下任一格式，输入隐藏：
+菜单 **1** 先选择运行方式。直接回车或选 **3** 使用极简模式，选 **1** 使用共享 sing-box 并保留 3proxy，选 **2** 为此节点启动独立 sing-box，选 **0** 返回。然后粘贴以下任一格式，输入隐藏：
 
 ```text
 IP:端口:账号:密码

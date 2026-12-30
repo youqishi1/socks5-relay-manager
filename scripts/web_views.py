@@ -262,7 +262,7 @@ def edit(row, csrf, error='', *, draft=None):
     draft = draft or {}
     port = row['port'] if row else None
     title = '修改中转 ' + str(port) if row else '添加中转'
-    selected = mode_for(row) if row else 'shared'
+    selected = mode_for(row) if row else 'lite'
     if draft.get('mode') in MODES:
         selected = draft['mode']
     note = ''
@@ -291,7 +291,7 @@ def edit(row, csrf, error='', *, draft=None):
         mode = f'''<label for="protocol">入口协议</label><select id="protocol" name="protocol">{protocols}</select>
 <p class="muted field-note">AnyTLS 和 SS 共用同一个 TCP 端口，二选一。切换后请重新导入 TCP 链接，原 TUIC 链接可继续使用。仅 Hysteria 2 需要公共 CA 域名证书。</p>
 <label for="mode">运行方式</label><select id="mode" name="mode">{options}</select>
-<p class="muted field-note">极简模式共用 sing-box，省去每个节点的 3proxy。修改共享或极简节点时，组内连接可能短暂断开。</p>
+<p class="muted field-note">极简模式省去一层本机转发，只显示当前连接。需要最近转发记录可选共享或独立。修改极简或共享节点时，组内连接可能短暂断开。</p>
 <label for="exit-dns">目标 DNS</label>
 <select id="exit-dns" name="exit_dns" aria-describedby="dns-help">{dns_options}</select>
 <p id="dns-help" class="muted field-note">地区选项通过本节点向 dnscry.pt 查询，就近选项用 Google。仅解析收到的域名（IPv4），客户端已解析的 IP 不受影响。启用时验证，失败自动回滚。</p>

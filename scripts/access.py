@@ -128,7 +128,7 @@ def generate(rows, inner_port, material=None):
                          fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest()))
 
 
-def render(row, directory):
+def build_config(row, directory):
     front = validate(row['access'])
     config = {
         'log': {'level': 'error'},
@@ -165,7 +165,11 @@ def render(row, directory):
     if front.get('exit_dns') and not row.get('shared'):
         from exit_dns import attach
         attach(config, front, config['inbounds'], config['outbounds'][0])
-    return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
+    return config
+
+
+def render(row, directory):
+    return json.dumps(build_config(row, directory), ensure_ascii=False, indent=2) + '\n'
 
 
 def v2rayn_link(front, address, label):
