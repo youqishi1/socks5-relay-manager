@@ -163,6 +163,9 @@ def index(rows, locations, csrf, address=None, warning='', checked=(), activity=
         qr_link = f'<a class="button small secondary" href="/nodes/{port}/qr">二维码</a>' if has_qr(row) else ''
         copies = copy_buttons(row, share_links(row, address, locations)) if address else ''
         has_links = has_links or bool(copies)
+        if copies:
+            copies += (f'<a class="button small secondary" href="/nodes/{port}#rtc" '
+                       f'aria-label="中转 {port} WebRTC 防护配置">防护配置</a>')
         dns = dns_controls(row)
         extra = (front or {}).get('socks5')
         if extra:
@@ -348,6 +351,22 @@ def edit(row, csrf, error='', *, draft=None):
 </form></section>''', csrf, 'form-layout')
 
 
+def rtc_downloads(row, csrf):
+    from rtc_profiles import choices
+    buttons = ''.join(f'<button class="secondary small" name="client" value="{key}" type="submit">{text(title)}</button>'
+                      for key, title in choices(row['access']).items())
+    return (f'<section class="panel" id="rtc"><h2>WebRTC 防护配置</h2>'
+            '<p>发给同事前选一个客户端。电脑文件含本节点密钥，请私下发送。小火箭规则不含节点。</p>'
+            f'<form class="buttons" action="/nodes/{row["port"]}/rtc" method="post">'
+            f'{hidden("csrf", csrf)}{hidden("version", node_version(row["_pointer"]))}{buttons}</form>'
+            '<details class="credentials"><summary>导入方法与限制</summary>'
+            '<p>Clash Verge 导入本地配置，选规则模式并确认虚拟网卡已开启。应用设置可能覆盖配置。</p>'
+            '<p>v2rayN 选一种协议，导入自定义配置，核心选 sing-box 1.14.2，Socks 端口留空。文件自带 TUN，需要系统权限，请勿再开第二个 TUN。</p>'
+            '<p>小火箭先导入节点，再导入并启用规则文件，全局路由选「配置」。之后换节点可沿用规则。</p>'
+            '</details><p class="muted">只限制客户端接管的应用 UDP，可能影响通话、游戏和 QUIC。'
+            '无法隐藏所有本机地址。普通链接和二维码不带防护规则。</p></section>')
+
+
 def detail(row, locations, shares, warning, csrf, checked=()):
     port, front = row['port'], row.get('access')
     base = '/nodes/' + str(port)
@@ -391,10 +410,11 @@ def detail(row, locations, shares, warning, csrf, checked=()):
             links.append(f'''<div class="link-area"><div class="link-title"><label for="{field}">{caption}</label>
 <button class="subtle small" type="button" data-copy="{field}">复制</button></div>
 <textarea id="{field}" rows="2" readonly>{text(value)}</textarea></div>''')
+    guard = rtc_downloads(row, csrf) if front and row['enabled'] and shares else ''
     details = (f'<section class="panel"><h2>连接链接</h2>{"".join(links)}</section>') if links else ''
     return page('中转 ' + str(port), f'''<a class="back" href="/">← 返回中转列表</a>
 <div class="heading"><h1>中转 {port}</h1><div class="buttons">{actions}</div></div>
-<section class="panel"><div class="section-heading"><h2>中转信息</h2>{detect}</div>{fields}{alert(warning)}</section>{details}''',
+<section class="panel"><div class="section-heading"><h2>中转信息</h2>{detect}</div>{fields}{alert(warning)}</section>{guard}{details}''',
                 csrf, 'detail-layout')
 
 

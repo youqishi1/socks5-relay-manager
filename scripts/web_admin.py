@@ -484,6 +484,22 @@ class AdminHandler(BaseHTTPRequestHandler):
         data = {'version': views.node_version(manager.current_pointer(port)), 'label': label(front)}
         return self.response(200, json.dumps(data, ensure_ascii=False), 'application/json; charset=utf-8')
 
+    def rtc_download(self, port, fields):
+        from rtc_profiles import download
+        manager = self.server.manager
+        with manager.lock(wait=False, read_only=True):
+            pointer = manager.current_pointer(port)
+            if not pointer or fields.get('version') != views.node_version(pointer):
+                raise OperationBusy('节点已变更，请刷新详情后重新下载。')
+            row = manager.row(port, with_note=True, pointer=pointer)
+            if not row['enabled'] or not row.get('access'):
+                raise Error('请选择已启用的加密入口。')
+            address = self.link_address()
+            entry = manager.exit_location(row, cached_only=True, pointer=pointer)
+        filename, data = download(row, address, {port: (entry['ip'], entry['country'])}, fields.get('client'))
+        return self.response(200, data, 'application/octet-stream',
+                             headers=(('Content-Disposition', f'attachment; filename="{filename}"'),))
+
     def activity_data(self):
         from web_activity import snapshot
         manager = self.server.manager
@@ -505,6 +521,9 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def update(self, path, fields):
         manager = self.server.manager
+        guard = re.fullmatch(r'/nodes/(2[0-9]{4})/rtc', path)
+        if guard:
+            return self.rtc_download(int(guard[1]), fields)
         if path == '/activity':
             return self.activity_data()
         if path == '/logout':

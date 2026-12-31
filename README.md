@@ -39,6 +39,18 @@ v1.9.6 的首页、添加和修改表单、菜单 **33** 共用 40 个地区选�
 
 ## 防止浏览器 WebRTC 绕开代理
 
+**v1.9.7 单节点防护配置**　网页首页找到对应的已启用加密节点，点「防护配置」，只下载同事要用的那一份。电脑端文件含该中转的入口密钥，请私下发送，不要上传到公开订阅或在线转换网站。不会导出上游账密、服务器证书私钥或其他中转的凭据。后台只在下载时生成，不保存副本，不会自动启动 TUN 或进行测速。
+
+| 客户端 | 同事需要做什么 |
+|---|---|
+| Clash Verge | 导入并选用本地 YAML，使用规则模式，确认虚拟网卡已启用。[应用设置优先于订阅](https://www.clashverge.dev/guide/extend.html)，第一次可能要启用服务模式或授予权限。 |
+| v2rayN | 只选一种协议，下载 JSON 并[添加自定义配置](https://github.com/2dust/v2rayN/wiki/Description-of-some-ui)。核心选 sing-box 1.14.2 或兼容版本，Socks 端口留空。配置自带 TUN，需要相应权限，不要同时开启客户端的第二层 TUN。 |
+| Shadowrocket | 正常导入并选中节点，另将不含凭据的 [通用规则文件](https://github.com/youqishi1/socks5-relay-manager/releases/download/v1.9.7/shadowrocket-udp-guard.conf) 导入「配置」并启用，全局路由选「配置」。换节点可继续用同一份规则。此规则按社区手册编写，未经 iOS 真机验证。 |
+
+**适用范围**　防护配置用于整机接管，会拦截被接管的应用 UDP，包括常见 STUN 探测、QUIC、游戏和语音流量。TUIC 或 HY2 核心自身的 UDP 传输保留。电脑配置处理 DNS 后再拦 UDP，通过虚拟地址尽量把目标域名交给中转。Clash 的辅助 DNS 使用经代理转发的 Cloudflare DoH，节点域名可能由本机解析。普通节点链接、二维码和只提取节点的订阅不会带上这些规则。
+
+不需要时切回原配置并关闭此次启用的 TUN。配置不控制浏览器的本地候选地址，也无法保护分流直连、未接管的 IPv6 和客户端退出后的流量。启用前请保留原配置，不要在远程维护会话中直接测试整机路由切换。
+
 每台电脑和每个浏览器配置都要检查。项目在中转端拒绝应用 UDP 转发，TUIC 本身仍需要 UDP 传输。浏览器直接从本机发出的 WebRTC 连接可能完全绕开中转。切换节点 DNS、关闭摄像头权限或只打开系统代理都不能单独保证 IP 隐私。[WebRTC IP 地址处理规范](https://www.rfc-editor.org/rfc/rfc8828.html#section-5.2)
 
 1. 先确认当前浏览器的网页访问使用目标节点。如果浏览器提供 WebRTC 策略，选择「禁止非代理 UDP」（`disable_non_proxied_udp`）。由管理员管理的 [Chrome](https://chromeenterprise.google/policies/#WebRtcIPHandling) 对应 `WebRtcIPHandling`，[Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/webrtclocalhostiphandling) 对应 `WebRtcLocalhostIpHandling`。在 `chrome://policy` 或 `edge://policy` 检查策略生效情况。普通网页和订阅链接无权替用户修改浏览器策略。
@@ -62,7 +74,7 @@ v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.6/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.7/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。

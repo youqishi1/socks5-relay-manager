@@ -150,6 +150,74 @@ class WebTests(unittest.TestCase):
         self.assertIn('HttpOnly; SameSite=Strict', headers['Set-Cookie'])
         self.cookie = headers['Set-Cookie'].split(';', 1)[0]
 
+    def test_guard_download_needs_current_auth_and_revision(self):
+        url = '/nodes/20001/rtc'
+        self.assertEqual(self.call(url, {'client': 'clash'})[0], 303)
+        self.login()
+        self.assertEqual(self.call(url)[0], 404)
+        self.assertIn(b'href="/nodes/20001#rtc"', self.call('/')[2])
+        self.assertIn(b'action="/nodes/20001/rtc"', self.call('/nodes/20001')[2])
+        values = dict(csrf=self.server.csrf, client='clash',
+                      version=web_views.node_version(self.instance.current_pointer(20001)))
+        self.assertEqual(self.call(url, dict(values, csrf='bad'))[0], 403)
+        self.assertEqual(self.call(url, dict(values, version='old'))[0], 409)
+        self.assertEqual(self.call(url, dict(values, client='../../private'))[0], 400)
+        self.assertEqual(self.call(url, dict(values, client='hysteria2'))[0], 400)
+        self.instance.data[20002] = dict(self.instance.row(20001), port=20002, access=None)
+        self.assertEqual(self.call('/nodes/20002/rtc', values)[0], 400)
+        for client in ('clash', 'tcp', 'tuic', 'shadowrocket'):
+            status, headers, body = self.call(url, dict(values, client=client))
+            self.assertEqual((status, headers['Cache-Control']), (200, 'no-store'))
+            self.assertEqual(headers['Content-Type'], 'application/octet-stream')
+            self.assertIn('attachment; filename=', headers['Content-Disposition'])
+            for secret in (b'initial-fixture-secret', b'local-only', b'PRIVATE KEY', b'initial-proxy.example',
+                           self.server.csrf.encode(), b'20002'):
+                self.assertNotIn(secret, body)
+        self.instance.data[20001]['enabled'] = False
+        self.assertEqual(self.call(url, values)[0], 400)
+        self.assertNotIn(b'/rtc"', self.call('/nodes/20001')[2])
+        self.assertEqual((self.instance.writes, self.instance.probes), (0, 0))
+
+    def test_rtc_profiles_only_include_active_entrances_and_no_direct_fallback(self):
+        import rtc_profiles as rtc
+        from entrance_profiles import set_profile, modes, PROFILES
+        original = self.instance.row(20001)
+        for profile in PROFILES:
+            row = dict(original, access=set_profile(original['access'], profile), private_note=True, note='keep-private')
+            before = copy.deepcopy(row)
+            choices = rtc.choices(row['access'])
+            self.assertEqual(set(choices), {'clash', 'shadowrocket', *modes(row['access'])})
+            for client in choices:
+                filename, body = rtc.download(row, '203.0.113.1', {}, client)
+                self.assertNotIn('keep-private', body)
+                self.assertNotIn('DIRECT', body)
+                if client == 'shadowrocket':
+                    self.assertNotIn('203.0.113.1', body)
+                    self.assertIn('NOT,((PROTOCOL,UDP)),PROXY\nFINAL,REJECT', body)
+                    continue
+                data = json.loads(body)
+                if client == 'clash':
+                    self.assertNotIn('listeners', data)
+                    self.assertTrue(data['tun']['strict-route'] and data['tun']['enable'])
+                    self.assertEqual(data['rules'], ['NETWORK,UDP,REJECT', 'MATCH,中转出口'])
+                    self.assertEqual(len(data['proxies']), len(modes(row['access'])))
+                    self.assertEqual(data['proxy-groups'][-1]['name'], '中转出口')
+                else:
+                    self.assertEqual([i['type'] for i in data['inbounds']], ['tun'])
+                    self.assertTrue(data['inbounds'][0]['strict_route'])
+                    outbound, = data['outbounds']
+                    self.assertNotEqual(outbound['type'], 'direct')
+                    self.assertEqual(data['route']['final'], outbound['tag'])
+                    self.assertEqual(data['route']['rules'][-1], {'network': 'udp', 'action': 'reject'})
+                    self.assertEqual(outbound['server_port'], row['access']['port'])
+                    self.assertFalse(outbound.get('tls', {}).get('insecure', False))
+                if profile != 'compat':
+                    self.assertNotIn(row['access']['ss_password'], body)
+            self.assertEqual(row, before)
+        row = self.fixture.row()
+        for client, secret in [('clash', row['access']['fingerprint']), ('tuic', 'BEGIN CERTIFICATE')]:
+            self.assertIn(secret, rtc.download(row, '203.0.113.1', {}, client)[1])
+
     def test_qr_link_and_password_rotation_keep_credentials_private(self):
         status, headers, body = self.call('/nodes/20001/qr')
         self.assertEqual((status, headers['Location']), (303, '/login?next=/nodes/20001/qr'))
