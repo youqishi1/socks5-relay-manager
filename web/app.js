@@ -283,8 +283,15 @@ dnsChoices.forEach(choice => {
   const output = row.querySelector('[data-dns-result]');
   const paused = row.dataset.toggle === 'resume';
   const version = row.querySelector('[data-note] [name="version"]');
-  choice.replaceChildren(document.querySelector('#dns-options').content.cloneNode(true));
-  choice.value = choice.dataset.dnsChoice;
+  // Avoid cloning the full country list for every row on first paint.
+  function expandChoices() {
+    if (choice.options.length > 1) return;
+    choice.replaceChildren(document.querySelector('#dns-options').content.cloneNode(true));
+    choice.value = choice.dataset.dnsChoice;
+  }
+  choice.addEventListener('pointerdown', expandChoices, {once: true});
+  choice.addEventListener('focus', expandChoices, {once: true});
+  choice.addEventListener('keydown', expandChoices, {once: true});
   function showPending() {
     const pending = choice.value !== choice.dataset.dnsChoice;
     choice.toggleAttribute('data-pending', pending);

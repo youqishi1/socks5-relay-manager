@@ -27,11 +27,23 @@ v1.9.3 起，首页点「检测 DNS」按顺序检测当前筛选中已启用且
 
 v1.9.2 起，在网页「添加中转 / 修改 → 目标 DNS」或 `sb1` → **33** 选择。已有节点默认跟随落地。无需换链接或改 VPS 系统 DNS。保存会重启对应入口，共享组可能短暂断线。
 
-- 巴西可选 [圣保罗](https://www.dnscry.pt/public-resolvers/sao01)，美国可选 [纽约](https://www.dnscry.pt/public-resolvers/nyc01) 或 [洛杉矶](https://www.dnscry.pt/public-resolvers/lax01)。就近选项使用 [Google Public DNS](https://developers.google.com/speed/public-dns/faq)，不限定国家。
+v1.9.6 的首页、添加和修改表单、菜单 **33** 共用 40 个地区选项。网页按美洲、亚太和欧洲分组，首页只在操作下拉框时展开完整列表。升级不改已有选择，也不自动测速或切换。
+
+- 美洲可选巴西、美国、墨西哥、加拿大。亚太可选新加坡、日本、印尼、马来西亚、越南、韩国、中国香港、中国台湾、印度、澳大利亚。欧洲组含德国、法国、英国、荷兰等 23 个选项。
+- 未列出的地区（如泰国）建议保留「跟随落地」。[Google](https://developers.google.com/speed/public-dns/faq) 和 [Cloudflare](https://blog.cloudflare.com/dns-resolver-1-1-1-1/) 会根据网络路由选择机房，不能指定国家。下拉框显示服务商公布的地点，点击「测 DNS」才显示实际采样结果。
+- 墨西哥使用 [Plan9](https://jlongua.github.io/plan9-dns/)，印尼使用 [GI](https://dns.gi.co.id/)，其余城市使用 [dnscry.pt](https://www.dnscry.pt/public-resolvers/)。墨西哥的手动检测需要系统 curl 支持 HTTP/2，缺少支持时会提示，不能据此判断节点断网。
 - 选定后，sing-box 通过本节点的 SOCKS5 落地访问所选 DoH 服务。解析商会收到域名和落地 IP。各节点分开缓存，每个进程共享 1024 条缓存额度，查询超时设为 4 秒，不开新端口、常驻进程或定时探测。首次查询可能增加延迟。
 - 更换解析商后通过本机加密入口实测一次出口，失败自动回滚。暂停的节点恢复时验证。运行中解析失败会导致域名连接失败，请换地区或恢复「跟随落地」。降级前也要先恢复默认。
 - 仅处理加密入口和菜单 **32** 附加入口收到的目标域名，指定 DNS 时仅查询 IPv4。菜单 **21** 原生中转不适用。v2rayN、Clash Verge、小火箭和 MiSub 订阅各有客户端解析设置，节点链接无法强制改变它们。SOCKS5 应使用远程解析（如 socks5h）。已解析的 IP 或浏览器自行发出的安全 DNS 查询不受此设置控制。
 - 首页显示的是配置的解析器。检测出口只验证出口 IP。请在实际设备选中节点后运行 DNS 泄漏测试，核对解析器所属国家。客户端设置、解析商转发和 IP 地区库均会影响结果。
+
+## 防止浏览器 WebRTC 绕开代理
+
+每台电脑和每个浏览器配置都要检查。项目在中转端拒绝应用 UDP 转发，TUIC 本身仍需要 UDP 传输。浏览器直接从本机发出的 WebRTC 连接可能完全绕开中转。切换节点 DNS、关闭摄像头权限或只打开系统代理都不能单独保证 IP 隐私。[WebRTC IP 地址处理规范](https://www.rfc-editor.org/rfc/rfc8828.html#section-5.2)
+
+1. 先确认当前浏览器的网页访问使用目标节点。如果浏览器提供 WebRTC 策略，选择「禁止非代理 UDP」（`disable_non_proxied_udp`）。由管理员管理的 [Chrome](https://chromeenterprise.google/policies/#WebRtcIPHandling) 对应 `WebRtcIPHandling`，[Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/webrtclocalhostiphandling) 对应 `WebRtcLocalhostIpHandling`。在 `chrome://policy` 或 `edge://policy` 检查策略生效情况。普通网页和订阅链接无权替用户修改浏览器策略。
+2. 若使用客户端 TUN 模式，确保浏览器的 IPv4 和 IPv6 都由客户端接管。检查分流规则，避免浏览器的 UDP 在节点不支持时回退到直连。不要关闭整个系统的 UDP，否则可能影响 TUIC。限制后，部分语音、视频或会议功能可能无法建立连接。
+3. 在实际使用的浏览器里打开 [Trickle ICE](https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/)，点击「Gather candidates」。检查候选地址是否出现本地宽带的公网 IPv4 或 IPv6，尤其关注 `srflx`。私网地址或 `.local` 不能直接证明公网 IP 泄露。没有候选也可能是 STUN 不通。测试会联系所选 STUN 服务，请使用可信服务，勿在页面填写节点账密。
 
 ## 给同一条中转增加 SOCKS5
 
@@ -50,7 +62,7 @@ v1.9.1 起，附加入口默认关闭。它与 TUIC、AnyTLS 或 SS 使用同一
 以 root 登录，普通用户先 `sudo -i`，再复制一整行：
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.5/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/youqishi1/socks5-relay-manager/v1.9.6/start.sh -o /root/socks-relay-setup.sh && bash /root/socks-relay-setup.sh
 ```
 
 固定版本安装包先校验 SHA-256，再执行安装。交互终端安装后自动打开菜单，以后 root 输入 `sb1`，普通用户输入 `sudo sb1`。原命令 `socks-menu` 继续可用。若 `/usr/local/bin/sb1` 已被其他程序占用，安装器拒绝覆盖。没有 curl 时先安装 `curl ca-certificates`。下载源码后在源码目录执行 `bash install.sh --local`。

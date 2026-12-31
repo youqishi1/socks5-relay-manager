@@ -1328,7 +1328,7 @@ def configure_dns(manager, row):
     for index, (key, name) in enumerate(OPTIONS.items(), 1):
         keys[str(index)] = key
         print(f'{index}. {name}')
-    print('0. 返回\n地区 DNS 使用 dnscry.pt，就近使用 Google。服务商可见查询域名，仅处理收到的域名（IPv4）。')
+    print('0. 返回\n未列出地区可跟随落地。就近不限定国家。墨西哥用 Plan9，印尼用 GI，其他城市用 dnscry.pt。服务商可见查询域名，仅处理收到的域名（IPv4）。')
     choice = ask('选择目标 DNS', '0')
     if choice == '0':
         return
@@ -1771,7 +1771,7 @@ def menu(manager):
             state = '运行中' if enabled and running == len(enabled) else ('部分运行/异常' if running else '未运行/暂无启用代理')
             print('\n========================================\n        SOCKS5 中转管理系统\n========================================')
             print('系统状态：' + state + '\n代理数量：' + str(len(rows)) + '\n端口范围：20001-29999')
-            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n32. 独立 SOCKS5 入口（开启 / 查看 / 改密 / 关闭）\n33. 按节点设置目标 DNS（巴西 / 美国 / 就近）\n0. 退出')
+            print('1. 一键添加 AnyTLS + TUIC（粘贴整条 SOCKS5）\n2. 查看全部中转\n3. 删除 SOCKS5 中转\n4. 修改 SOCKS5 中转\n5. 检测所有代理出口 IP\n6. 检测指定代理\n7. 重启代理服务\n8. 查看运行状态\n9. 查看日志\n10. 备份配置\n11. 恢复配置\n12. 更新程序\n13. 卸载程序\n14. 高级：复用现有 TUIC 导出配置\n15. 高级：手动添加本机中转\n16. 查看全部连接信息和账密\n17. 高级：粘贴整条信息添加本机中转\n18. 重新导出双模式客户端文件\n19. 给已有中转启用 AnyTLS + TUIC\n20. 设置 VPS 公网 IP/域名\n21. 高级：添加原生 SOCKS5 中转\n22. 配置域名证书（MiSub / 小火箭 / v2rayN 分发）\n23. 在浏览器打开 TUIC 二维码\n24. 一键诊断连接（已启用入口 / 上游 / 证书）\n25. 切换入口协议（AnyTLS / SS / TUIC / Hysteria 2）\n26. 切换极简 / 共享 / 独立，或还原原模式\n27. 查看网页管理后台地址\n28. 快速开启域名 HTTPS 后台\n29. 设置或关闭域名 HTTPS 后台\n30. 补回最近删除的中转\n31. 预览与清理旧备份和旧配置\n32. 独立 SOCKS5 入口（开启 / 查看 / 改密 / 关闭）\n33. 按节点设置目标 DNS（美洲 / 亚太 / 欧洲 / 就近）\n0. 退出')
             option = ask('请输入选项')
             if option == '0':
                 return

@@ -408,6 +408,56 @@ class WebTests(unittest.TestCase):
         self.assertEqual(seen, [b'\x05\x01\x02', b'\x01\x01a\x01b', b'\x05\x01\x00\x01\xc0\x00\x02\x01\x01\xbb',
                                 ('/dns-query', b'\x011\x08a1234567\x04bash\x02ws\x00\x00\x01\x00\x01')])
 
+    def test_region_choices_are_consistent_and_only_one_resolver_is_attached(self):
+        import exit_dns as dns
+        import ipaddress
+        self.login()
+        html = self.call('/')[2].decode()
+        edit = self.call('/nodes/20001/edit')[2].decode()
+        self.assertEqual(html.count('id="dns-options"'), 1)
+        keys = [key for _, group in dns.GROUPS for key in group]
+        self.assertCountEqual(keys, list(dns.OPTIONS))
+        self.assertEqual(list(dns.OPTIONS)[:5], ['upstream', 'br-sao', 'us-nyc', 'us-lax', 'near'])
+        for key, (_, ip, host) in dns.ENDPOINTS.items():
+            self.assertTrue(ipaddress.IPv4Address(ip).is_global)
+            self.assertIn(f'value="{key}"', html)
+            self.assertIn(f'value="{key}"', edit)
+            front = dns.change({}, key)
+            config = {'route': {'rules': []}}
+            dns.attach(config, front, [{'tag': 'tls'}], {'tag': 'my-exit'})
+            server, = config['dns']['servers']
+            self.assertEqual((server['server'], server['tls']['server_name'], server['detour']),
+                             (ip, host, 'my-exit'))
+            self.assertNotIn('exit_dns', dns.change(front, 'upstream'))
+        change = '/nodes/20001/dns-set'
+        form = dict(csrf=self.server.csrf, version=web_views.node_version(self.instance.current_pointer(20001)))
+        for key in ('mx-mex', 'ca-yyz', 'sg-sin', 'jp-tyo', 'id-gi', 'de-fra', 'fr-par', 'cloudflare', 'upstream'):
+            self.assertEqual(self.call(change, dict(form, exit_dns=key), {'Accept': 'application/json'})[0], 200)
+            self.assertEqual(self.instance.row(20001)['access'].get('exit_dns', 'upstream'), key)
+        self.assertEqual(self.instance.probes, 0)
+
+    def test_mexico_http2_check_is_pinned_to_the_local_relay(self):
+        import dns_probe as d
+        row = dict(port=20001, bind='127.0.0.1', client_user='fixture', client_password='dummy#secret',
+                   access={'exit_dns': 'mx-mex'})
+        token = b'1.a1234567.bash.ws'
+        packet = d.dns_packet(token)
+        answer = packet[:2] + b'\x81\x80\0\1\0\1' + packet[8:] + b'\n0.031 0.093'
+        with patch('subprocess.run', return_value=Mock(returncode=0, stdout=answer)) as run:
+            self.assertEqual(d.sample(row, token), 62)
+            args = run.call_args[0][0]
+            self.assertIn('--http2', args)
+            self.assertIn('helios.plan9-dns.com:443:216.238.80.219:443', args)
+            self.assertNotIn('dummy', str(args))
+            self.assertIn(b'socks5://fixture:dummy%23secret@127.0.0.1:20001', run.call_args[1]['input'])
+            self.assertIn(b'noproxy = ""', run.call_args[1]['input'])
+            run.return_value.stdout = b'not DNS'
+            with self.assertRaises(ValueError):
+                d.sample(row, token)
+            run.return_value.returncode = 2
+            with patch.object(d, 'api', return_value=b'a1234567'):
+                self.assertIn('HTTP/2', d.probe(row)['text'])
+
     def test_dns_reports_observations_only(self):
         import dns_probe as d
         data = json.dumps([dict(type='ip', country='cn', ip='1.1.1.1'),

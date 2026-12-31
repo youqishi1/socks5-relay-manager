@@ -165,7 +165,7 @@ tr[data-toggle="resume"] .state { color: var(--error-ink); font-weight: 700; }
 .private input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; padding: 0; }
 
 .dns-tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 6px; }
-.dns-tools select { width: 158px; max-width: 100%; padding: 5px 6px; font-size: 13px; cursor: pointer; }
+.dns-tools select { width: 182px; max-width: 100%; padding: 5px 6px; font-size: 13px; cursor: pointer; }
 .dns-tools button { min-height: 44px; padding-inline: 9px; font-size: 13px; }
 .dns-tools [data-pending] { border-color: var(--primary); }
 td [data-dns-result], td [data-dns-warning] { display: block; margin: 8px 0 0; max-width: 250px; overflow-wrap: anywhere; }

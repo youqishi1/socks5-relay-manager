@@ -157,6 +157,14 @@ class Updates(unittest.TestCase):
                 run.assert_not_called()
                 manager.backup.assert_not_called()
 
+    def test_new_dns_downgrade_needs_compatible_choice_even_when_paused(self):
+        manager = Mock()
+        for key in ('mx-mex', 'cloudflare', 'fr-par'):
+            manager.rows.return_value = [{'access': {'exit_dns': key}, 'enabled': False}]
+            with patch.object(u, 'download') as download, self.assertRaisesRegex(u.UpdateError, '菜单 33'):
+                u.install(manager, u.release(published('v1.9.5')), '.')
+            download.assert_not_called()
+
     def test_dns_downgrade_needs_default(self):
         manager = Mock()
         manager.rows.return_value = [{'access': {'exit_dns': 'us-lax'}, 'enabled': False}]

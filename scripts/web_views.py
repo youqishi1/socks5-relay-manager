@@ -8,7 +8,7 @@ from web_assets import CSS, ICON, JS, RECOVER, digest
 from access import share_links, system_trust
 from entrance_profiles import PROFILES, profile
 from exit_location import label
-from exit_dns import OPTIONS as DNS_OPTIONS, label as dns_label
+from exit_dns import GROUPS as DNS_GROUPS, OPTIONS as DNS_OPTIONS, label as dns_label
 from socks_entry import links as socks_links
 from shared_access import MODES, topology as mode_for
 
@@ -116,6 +116,23 @@ def activity_status(value):
         f'<small>{text(line)}</small>' for line in lines[1:])
 
 
+def dns_options_html(selected=None):
+    groups = []
+    for title, keys in DNS_GROUPS:
+        options = []
+        for key in keys:
+            name = DNS_OPTIONS[key]
+            if selected is None:
+                name = name.replace('（默认）', '')
+            chosen = ' selected' if key == selected else ''
+            options.append(f'<option value="{key}"{chosen}>{text(name)}</option>')
+        groups.append(f'<optgroup label="{title}">{"".join(options)}</optgroup>')
+    return ''.join(groups)
+
+
+DNS_TEMPLATE = '<template id="dns-options">' + dns_options_html() + '</template>'
+
+
 def dns_controls(row):
     port, front = row['port'], row.get('access')
     active = row['enabled'] and row['bind'] in ('0.0.0.0', '127.0.0.1')
@@ -215,13 +232,11 @@ type="search" placeholder="搜索编号、备注、地址或地区" autocomplete
     detect_all = '<button class="secondary" type="button" id="detect-missing">检测未测出口</button>' if can_detect else ''
     dns_menu = ''
     if rows:
-        options = ''.join(f'<option value="{key}">DNS · {text(name.replace("（默认）", ""))}</option>'
-                          for key, name in DNS_OPTIONS.items())
-        dns_menu = f'<template id="dns-options">{options}</template>'
+        dns_menu = DNS_TEMPLATE
     if can_detect:
         detect_all += '<button class="secondary" type="button" id="detect-dns">检测 DNS</button>'
         dns_menu += ('<p class="muted activity-hint">检测 DNS 仅测当前列表，按节点串行查询 bash.ws，成功缓存 2 分钟。'
-                     '下拉可切换。跟随落地的耗时包含建连，指定 DNS 显示查询耗时。</p>')
+                     '未列出地区可跟随落地。就近不限定国家。跟随落地的耗时含建连。</p>')
     usage = ''
     usage_hint = ''
     if rows:
@@ -298,8 +313,7 @@ def edit(row, csrf, error='', *, draft=None):
         protocols = ''.join(f'<option value="{key}"{" selected" if key == selected_protocol else ""}>{name}</option>'
                             for key, name in PROFILES.items())
         dns = draft.get('exit_dns', (row['access'] if row else {}).get('exit_dns', 'upstream'))
-        dns_options = ''.join(f'<option value="{key}"{" selected" if key == dns else ""}>{text(name)}</option>'
-                              for key, name in DNS_OPTIONS.items())
+        dns_options = dns_options_html(dns)
         extra = (row['access'] if row else {}).get('socks5')
         enabled = draft.get('socks_enable') == '1' if 'socks_form' in draft else bool(extra)
         sources = draft.get('socks_sources', ', '.join(extra['sources']) if extra else '')
@@ -310,7 +324,7 @@ def edit(row, csrf, error='', *, draft=None):
 <p class="muted field-note">极简模式省去一层本机转发，只显示当前连接。需要最近转发记录可选共享或独立。修改极简或共享节点时，组内连接可能短暂断开。</p>
 <label for="exit-dns">目标 DNS</label>
 <select id="exit-dns" name="exit_dns" aria-describedby="dns-help">{dns_options}</select>
-<p id="dns-help" class="muted field-note">地区选项通过本节点向 dnscry.pt 查询，就近选项用 Google。仅解析收到的域名（IPv4），客户端已解析的 IP 不受影响。启用时验证，失败自动回滚。</p>
+<p id="dns-help" class="muted field-note">未列出地区可跟随落地。Google 和 Cloudflare 按路由就近。墨西哥用 Plan9，印尼用 GI，其他城市用 dnscry.pt。仅解析收到的域名（IPv4），客户端已解析的 IP 不受影响。启用时验证，失败自动回滚。</p>
 <details class="credentials socks-options"{' open' if enabled or extra else ''}>
 <summary>独立 SOCKS5 入口{extra_label}</summary>
 {hidden('socks_form', '1')}
